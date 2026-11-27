@@ -1,0 +1,18 @@
+# .NET / Visual Studio / IDE build artifacts
+[Bb]in/
+[Oo]bj/
+[Aa]rtifacts/
+publish/
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.nupkg
+TestResults/
+
+# Original Xiaomi vendor installer files (kept locally, excluded from Git)
+GamingBox_Setup_*.exe
+Install.cmd
+VC_redist*.exe

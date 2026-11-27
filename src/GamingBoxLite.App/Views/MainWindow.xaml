@@ -1,0 +1,620 @@
+<Window x:Class="GamingBoxLite.App.Views.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="GamingBoxLite"
+        Width="392"
+        SizeToContent="Height"
+        ResizeMode="NoResize"
+        WindowStyle="None"
+        Background="Transparent"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        ShowActivated="True">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="0"
+                      CornerRadius="8" />
+    </WindowChrome.WindowChrome>
+
+    <Window.Template>
+        <ControlTemplate TargetType="Window">
+            <Border Background="{TemplateBinding Background}">
+                <AdornerDecorator>
+                    <ContentPresenter />
+                </AdornerDecorator>
+            </Border>
+        </ControlTemplate>
+    </Window.Template>
+
+    <Grid Margin="14,12,14,14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header Bar (Draggable in Pinned Mode) -->
+        <Grid Grid.Row="0"
+              Margin="0,0,0,10"
+              Background="Transparent"
+              MouseLeftButtonDown="Header_MouseLeftButtonDown">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Top Row: Brand + Power Badge + Pin/Refresh/Hide -->
+            <Grid Grid.Row="0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="20" Height="20"
+                            CornerRadius="6"
+                            Margin="0,0,8,0"
+                            Background="{DynamicResource AccentFillColorDefaultBrush}">
+                        <Path Width="11" Height="11" Stretch="Uniform"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              Fill="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                              Data="M7,2V13H10V22L17,10H13L17,2H7Z" />
+                    </Border>
+                    <TextBlock Text="GamingBoxLite"
+                               FontSize="15.5"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <Border Margin="8,0,0,0"
+                            Padding="8,2"
+                            CornerRadius="10"
+                            VerticalAlignment="Center"
+                            Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <TextBlock Text="{Binding PowerBadgeText}"
+                                   FontSize="10.5"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </Border>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <ToggleButton x:Name="PinButton"
+                                  Style="{StaticResource PinToggleButtonStyle}"
+                                  IsChecked="{Binding IsPinned, Mode=TwoWay}"
+                                  ToolTip="{Binding PinTooltip}"
+                                  Margin="0,0,4,0">
+                        <Path Width="13" Height="13" Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ToggleButton}}"
+                              Data="M16,12V4H17V2H7V4H8V12L6,14V16H11.2V22H12.8V16H18V14L16,12Z" />
+                    </ToggleButton>
+
+                    <Button Style="{StaticResource HeaderIconButtonStyle}"
+                            ToolTip="立即刷新状态"
+                            Margin="0,0,4,0"
+                            Click="RefreshButton_Click">
+                        <Path Width="13" Height="13" Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Data="M17.65,6.35A7.958,7.958 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z" />
+                    </Button>
+
+                    <Button Style="{StaticResource HeaderIconButtonStyle}"
+                            ToolTip="最小化到托盘"
+                            Visibility="{Binding IsPinned, Converter={StaticResource BoolToVis}}"
+                            Click="HideButton_Click">
+                        <Path Width="11" Height="11" Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Data="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- Bottom Row: Merged Model (Left) + BIOS Version (Right) -->
+            <Grid Grid.Row="1" Margin="0,5,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Text="{Binding DeviceTitle}"
+                           FontSize="11"
+                           HorizontalAlignment="Left"
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+
+                <TextBlock Grid.Column="1"
+                           Text="{Binding BiosSubtitle}"
+                           FontSize="11"
+                           HorizontalAlignment="Right"
+                           Margin="10,0,2,0"
+                           Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+            </Grid>
+        </Grid>
+
+        <!-- Error / Status / Reboot Notification Banner -->
+        <Border Grid.Row="1"
+                Margin="0,0,0,10"
+                Padding="10,8"
+                CornerRadius="8"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                Visibility="{Binding HasStatusMessage, Converter={StaticResource BoolToVis}}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="3" />
+                    <ColumnDefinition Width="10" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" CornerRadius="1.5">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding HasError}" Value="True">
+                                    <Setter Property="Background" Value="#E05252" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                </Border>
+
+                <StackPanel Grid.Column="2">
+                    <TextBlock Text="{Binding StatusMessage}"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <StackPanel Orientation="Horizontal"
+                                Margin="0,8,0,0"
+                                Visibility="{Binding HasBannerActions, Converter={StaticResource BoolToVis}}">
+                        <Button Content="打开设备管理器"
+                                Margin="0,0,6,0"
+                                Visibility="{Binding ShowDeviceManagerAction, Converter={StaticResource BoolToVis}}"
+                                Click="OpenDeviceManager_Click" />
+                        <Button Content="立即重启生效"
+                                Style="{DynamicResource AccentButtonStyle}"
+                                Visibility="{Binding ShowRebootBanner, Converter={StaticResource BoolToVis}}"
+                                Click="RebootNow_Click" />
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Telemetry Card: CPU / GPU Temp (Left) & Fan RPM (Right) -->
+        <Border Grid.Row="2"
+                Margin="0,0,0,10"
+                Padding="12,10"
+                CornerRadius="8"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="1" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- CPU -->
+                <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Width="12" Height="12" Stretch="Uniform"
+                              Margin="0,0,6,0"
+                              Fill="{DynamicResource TextFillColorSecondaryBrush}"
+                              Data="M9,3V5H7A2,2 0 0,0 5,7V9H3V11H5V13H3V15H5V17A2,2 0 0,0 7,19H9V21H11V19H13V21H15V19H17A2,2 0 0,0 19,17V15H21V13H19V11H21V9H19V7A2,2 0 0,0 17,5H15V3H13V5H11V3H9M7,7H17V17H7V7M9,9V15H15V9H9Z" />
+                        <TextBlock Text="CPU 散热"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Grid Margin="0,5,0,0">
+                        <TextBlock Text="{Binding CpuTempText}"
+                                   FontSize="20"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Bottom"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        <TextBlock Text="{Binding CpuFanText}"
+                                   FontSize="11.5"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Bottom"
+                                   Margin="0,0,0,2"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                </StackPanel>
+
+                <Border Grid.Column="1"
+                        Background="{DynamicResource CardStrokeColorDefaultBrush}"
+                        Margin="0,2" />
+
+                <!-- GPU -->
+                <StackPanel Grid.Column="2" Margin="12,0,0,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Width="12" Height="12" Stretch="Uniform"
+                              Margin="0,0,6,0"
+                              Fill="{DynamicResource TextFillColorSecondaryBrush}"
+                              Data="M21,16V4H3V16H21M21,2A2,2 0 0,1 23,4V16A2,2 0 0,1 21,18H14L16,21V22H8V21L10,18H3C1.89,18 1,17.1 1,16V4C1,2.89 1.89,2 3,2H21Z" />
+                        <TextBlock Text="GPU 散热"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Grid Margin="0,5,0,0">
+                        <TextBlock x:Name="GpuTempTextBlock"
+                                   Text="{Binding GpuTempText}"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Bottom"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="FontSize" Value="20" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding GpuTempText}" Value="休眠省电">
+                                            <Setter Property="FontSize" Value="15" />
+                                            <Setter Property="Margin" Value="0,0,0,1" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding GpuFanText}"
+                                   FontSize="11.5"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Bottom"
+                                   Margin="0,0,0,2"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </Grid>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Performance Mode Card -->
+        <Border Grid.Row="3"
+                Margin="0,0,0,10"
+                Padding="12,10"
+                CornerRadius="8"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+            <StackPanel>
+                <Grid Margin="0,0,0,8">
+                    <TextBlock Text="性能与风扇模式"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Left"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="热键同步"
+                               FontSize="10.5"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                </Grid>
+
+                <!-- Fluent Segmented Switch Track -->
+                <Border Margin="0,0,0,10"
+                        Padding="3"
+                        CornerRadius="8"
+                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                        BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="3" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="3" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Button x:Name="QuietModeButton"
+                                Grid.Column="0"
+                                Click="QuietMode_Click">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource SegmentedItemButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsQuietMode}" Value="True">
+                                            <Setter Property="Tag" Value="Active" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Width="12" Height="12" Margin="0,0,5,0" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="M17,8C8,10 5.9,16.17 3.82,21.34L5.71,22L6.66,19.7C7.14,19.87 7.64,20 8,20C19,20 22,3 22,3C21,5 14,5.25 9,6.25C4,7.25 2,11.5 2,13.5C2,15.5 3.75,17.25 3.75,17.25C7,8 17,8 17,8Z" />
+                                <TextBlock Text="安静" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="BalanceModeButton"
+                                Grid.Column="2"
+                                Click="BalanceMode_Click">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource SegmentedItemButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsBalanceMode}" Value="True">
+                                            <Setter Property="Tag" Value="Active" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Width="12" Height="12" Margin="0,0,5,0" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="M12,16A2,2 0 0,1 10,14C10,12.89 10.9,12 12,12A2,2 0 0,1 14,14A2,2 0 0,1 12,16M12,4A10,10 0 0,1 22,14A10,10 0 0,1 19,21.07L17.59,19.66C19,18.25 20,16.24 20,14A8,8 0 0,0 12,6A8,8 0 0,0 4,14C4,16.24 5,18.25 6.41,19.66L5,21.07A10,10 0 0,1 2,14A10,10 0 0,1 12,4Z" />
+                                <TextBlock Text="均衡" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="TurboModeButton"
+                                Grid.Column="4"
+                                IsEnabled="{Binding CanUseTurbo}"
+                                ToolTip="仅交流电源供电时可用"
+                                Click="TurboMode_Click">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource SegmentedItemButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsTurboMode}" Value="True">
+                                            <Setter Property="Tag" Value="Active" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Width="11" Height="11" Margin="0,0,5,0" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="M7,2V13H10V22L17,10H13L17,2H7Z" />
+                                <TextBlock Text="极速" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- Auto Power Switch Row -->
+                <CheckBox Style="{StaticResource FluentToggleSwitchStyle}"
+                          IsChecked="{Binding AutoSwitchPowerMode, Mode=TwoWay}">
+                    <TextBlock Text="插拔电源自动切换模式"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                </CheckBox>
+
+                <Grid Margin="0,8,0,0"
+                      Visibility="{Binding AutoSwitchPowerMode, Converter={StaticResource BoolToVis}}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="8" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="插电默认" FontSize="11" Margin="0,0,0,3"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                        <ComboBox HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding AcModeOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Mode"
+                                  SelectedValue="{Binding AcPreferredMode, Mode=TwoWay}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="电池默认" FontSize="11" Margin="0,0,0,3"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                        <ComboBox HorizontalAlignment="Stretch"
+                                  ItemsSource="{Binding BatteryModeOptions}"
+                                  DisplayMemberPath="Label"
+                                  SelectedValuePath="Mode"
+                                  SelectedValue="{Binding BatteryPreferredMode, Mode=TwoWay}" />
+                    </StackPanel>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- MUX Switch / Graphic Mode Card -->
+        <Border Grid.Row="4"
+                Margin="0,0,0,10"
+                Padding="12,10"
+                CornerRadius="8"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+            <StackPanel>
+                <Grid Margin="0,0,0,8">
+                    <TextBlock Text="显卡输出模式 (需重启)"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Left"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                    <TextBlock Text="{Binding GpuHealthText}"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Center"
+                               FontSize="10.5"
+                               MaxWidth="185"
+                               TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                </Grid>
+
+                <!-- Fluent Segmented Switch Track -->
+                <Border Padding="3"
+                        CornerRadius="8"
+                        Background="{DynamicResource ControlFillColorSecondaryBrush}"
+                        BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                        BorderThickness="1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="4" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Button x:Name="HybridMuxButton"
+                                Grid.Column="0"
+                                Click="HybridMux_Click">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource SegmentedItemButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsHybridGraphicMode}" Value="True">
+                                            <Setter Property="Tag" Value="Active" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Width="13" Height="13" Margin="0,0,6,0" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="M4,6H20V16H4M20,18A2,2 0 0,0 22,16V6C22,4.89 21.1,4 20,4H4C2.89,4 2,4.89 2,6V16A2,2 0 0,0 4,18H0V20H24V18H20Z" />
+                                <TextBlock Text="混合输出" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <Button x:Name="DiscreteMuxButton"
+                                Grid.Column="2"
+                                Click="DiscreteMux_Click">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource SegmentedItemButtonStyle}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsDiscreteGraphicMode}" Value="True">
+                                            <Setter Property="Tag" Value="Active" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Width="12" Height="12" Margin="0,0,6,0" Stretch="Uniform"
+                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      Data="M21,16V4H3V16H21M21,2A2,2 0 0,1 23,4V16A2,2 0 0,1 21,18H14L16,21V22H8V21L10,18H3C1.89,18 1,17.1 1,16V4C1,2.89 1.89,2 3,2H21Z" />
+                                <TextBlock Text="独显直连" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- Inline MUX Confirmation Panel (avoids modal MessageBox focus issues in Flyout) -->
+                <Border Margin="0,8,0,0"
+                        Padding="10,8"
+                        CornerRadius="6"
+                        Background="{DynamicResource CardBackgroundFillColorSecondaryBrush}"
+                        BorderBrush="{DynamicResource AccentFillColorDefaultBrush}"
+                        BorderThickness="1"
+                        Visibility="{Binding IsMuxConfirmVisible, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding MuxConfirmText}"
+                                   FontSize="11.5"
+                                   TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0" HorizontalAlignment="Right">
+                            <Button Content="取消" Margin="0,0,6,0" Click="CancelMux_Click" />
+                            <Button Content="仅保存" Margin="0,0,6,0" Click="SaveMuxOnly_Click" />
+                            <Button Content="设置并重启"
+                                    Style="{DynamicResource AccentButtonStyle}"
+                                    Click="SaveMuxAndReboot_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- Hardware Switches Card -->
+        <Border Grid.Row="5"
+                Margin="0,0,0,10"
+                Padding="12,10"
+                CornerRadius="8"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+            <StackPanel>
+                <TextBlock Text="硬件快捷开关"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,8"
+                           Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+
+                <CheckBox Style="{StaticResource FluentToggleSwitchStyle}"
+                          IsChecked="{Binding IsTouchpadEnabled, Mode=TwoWay}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Width="13" Height="13" Margin="0,0,8,0" Stretch="Uniform"
+                              Fill="{DynamicResource TextFillColorSecondaryBrush}"
+                              Data="M20,4H4A2,2 0 0,0 2,6V18A2,2 0 0,0 4,20H20A2,2 0 0,0 22,18V6A2,2 0 0,0 20,4M4,6H20V14H4V6M4,18V16H11V18H4M13,18V16H20V18H13Z" />
+                        <TextBlock Text="启用触摸板" FontSize="12.5" VerticalAlignment="Center" />
+                    </StackPanel>
+                </CheckBox>
+
+                <Border Height="1" Background="{DynamicResource CardStrokeColorDefaultBrush}" Opacity="0.45" Margin="0,7" />
+
+                <CheckBox Style="{StaticResource FluentToggleSwitchStyle}"
+                          IsChecked="{Binding IsFnKeyLocked, Mode=TwoWay}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Width="13" Height="13" Margin="0,0,8,0" Stretch="Uniform"
+                              Fill="{DynamicResource TextFillColorSecondaryBrush}"
+                              Data="M19,10H18V8A6,6 0 0,0 6,8V10H5A2,2 0 0,0 3,12V20A2,2 0 0,0 5,22H19A2,2 0 0,0 21,20V12A2,2 0 0,0 19,10M8,8A4,4 0 0,1 16,8V10H8V8M19,20H5V12H19V20M12,17A1.5,1.5 0 0,0 13.5,15.5A1.5,1.5 0 0,0 12,14A1.5,1.5 0 0,0 10.5,15.5A1.5,1.5 0 0,0 12,17Z" />
+                        <TextBlock Text="锁定 Fn 键 (默认 F1-F12)" FontSize="12.5" VerticalAlignment="Center" />
+                    </StackPanel>
+                </CheckBox>
+
+                <Border Height="1" Background="{DynamicResource CardStrokeColorDefaultBrush}" Opacity="0.45" Margin="0,7" />
+
+                <CheckBox Style="{StaticResource FluentToggleSwitchStyle}"
+                          IsChecked="{Binding IsWinKeyLocked, Mode=TwoWay}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Path Width="12" Height="12" Margin="0,0,9,0" Stretch="Uniform"
+                              Fill="{DynamicResource TextFillColorSecondaryBrush}"
+                              Data="M3,12V6.75L9,5.43V11.91L3,12M20,3V11.75L10,11.9V5.21L20,3M3,13L9,13.09V19.9L3,18.75V13M20,13.25V22L10,20.09V13.1L20,13.25Z" />
+                        <TextBlock Text="屏蔽 Win 键 (防游戏误触)" FontSize="12.5" VerticalAlignment="Center" />
+                    </StackPanel>
+                </CheckBox>
+
+                <!-- Conditional Down-Arrow / NumPad Switch (auto-hidden on A7S when BIOS returns Unsupported) -->
+                <StackPanel Visibility="{Binding IsDownKeyVisible, Converter={StaticResource BoolToVis}}">
+                    <Border Height="1" Background="{DynamicResource CardStrokeColorDefaultBrush}" Opacity="0.45" Margin="0,7" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   Text="小键盘方向键模式 (需重启)"
+                                   VerticalAlignment="Center"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource TextFillColorPrimaryBrush}" />
+                        <Button Grid.Column="1"
+                                Content="{Binding DownKeyLabel}"
+                                Click="ToggleDownKey_Click" />
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Footer Card: Autostart + Pinned Topmost Option -->
+        <Border Grid.Row="6"
+                Margin="0"
+                Padding="12,9"
+                CornerRadius="8"
+                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1">
+            <StackPanel>
+                <CheckBox Style="{StaticResource FluentToggleSwitchStyle}"
+                          IsEnabled="{Binding CanManageAutoStart}"
+                          IsChecked="{Binding AutoStartEnabled, Mode=TwoWay}">
+                    <TextBlock Text="开机自动启动 (免 UAC 计划任务)"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                </CheckBox>
+
+                <StackPanel Visibility="{Binding IsPinned, Converter={StaticResource BoolToVis}}">
+                    <Border Height="1" Background="{DynamicResource CardStrokeColorDefaultBrush}" Opacity="0.45" Margin="0,7" />
+                    <CheckBox Style="{StaticResource FluentToggleSwitchStyle}"
+                              IsChecked="{Binding KeepPinnedTopmost, Mode=TwoWay}">
+                        <TextBlock Text="独立窗口保持置顶"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                    </CheckBox>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>
