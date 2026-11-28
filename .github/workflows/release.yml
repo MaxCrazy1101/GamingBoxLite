@@ -18,7 +18,7 @@ jobs:
   release:
     runs-on: windows-latest
     env:
-      VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -28,8 +28,11 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
+      - name: Restore dependencies
+        run: dotnet restore GamingBoxLite.sln
+
       - name: Build & Lint (Release, warnings as errors)
-        run: dotnet build GamingBoxLite.sln -c Release -warnaserror
+        run: dotnet build GamingBoxLite.sln -c Release --no-restore -warnaserror
 
       - name: Run unit tests
         run: dotnet run --project tests/GamingBoxLite.Tests/GamingBoxLite.Tests.csproj -c Release --no-build
@@ -58,7 +61,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path release -Force | Out-Null
-          $ver = $env:VERSION
+          $ver = $env:RELEASE_TAG
           Compress-Archive -Path dist/standalone/* -DestinationPath "release/GamingBoxLite-$ver-win-x64-standalone.zip" -Force
           Compress-Archive -Path dist/fxdependent/* -DestinationPath "release/GamingBoxLite-$ver-win-x64-fxdependent.zip" -Force
           Get-FileHash release/*.zip -Algorithm SHA256 |
@@ -68,7 +71,7 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: GamingBoxLite-${{ env.VERSION }}
+          name: GamingBoxLite-${{ env.RELEASE_TAG }}
           path: release/*
 
       - name: Create GitHub Release
@@ -76,4 +79,4 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$env:VERSION" release/* --title "GamingBoxLite $env:VERSION" --generate-notes
+        run: gh release create "$env:RELEASE_TAG" release/* --title "GamingBoxLite $env:RELEASE_TAG" --generate-notes
