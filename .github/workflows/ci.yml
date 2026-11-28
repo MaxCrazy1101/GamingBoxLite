@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore GamingBoxLite.sln
+
+      - name: Build & Lint (Release, warnings as errors)
+        run: dotnet build GamingBoxLite.sln -c Release --no-restore -warnaserror
+
+      - name: Verify formatting
+        run: |
+          dotnet format whitespace src --folder --verify-no-changes
+          dotnet format whitespace tests --folder --verify-no-changes
+
+      - name: Run unit tests
+        run: dotnet run --project tests/GamingBoxLite.Tests/GamingBoxLite.Tests.csproj -c Release --no-build
+
+      - name: Run UI & DPI layout self-test
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "./src/GamingBoxLite.App/bin/Release/net11.0-windows/GamingBoxLite.exe" -ArgumentList "--self-test-ui" -Wait -PassThru
+          Write-Host "SelfTestUiExitCode=$($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }

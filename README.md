@@ -1,8 +1,20 @@
 # GamingBoxLite
 
+[![CI](https://github.com/MaxCrazy1101/GamingBoxLite/actions/workflows/ci.yml/badge.svg)](https://github.com/MaxCrazy1101/GamingBoxLite/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/MaxCrazy1101/GamingBoxLite)](https://github.com/MaxCrazy1101/GamingBoxLite/releases/latest)
+
 **小米 Redmi G 2021（及兼容清华同方 / Inventec MIFS WMI 协议机型）现代 Windows 11 轻量控制中心**
 
 用原生 **.NET 11 + WPF Fluent (Mica)** 重写并精简原厂 `GamingBox` 智控中心，彻底解决老版本在 Windows 11 多屏异构缩放、高分屏 DPI 动态切换时界面模糊、错位或溢出屏幕的问题，且 **零第三方 NuGet 依赖**、无需安装常驻后台服务。
+
+---
+
+## 下载与使用（Releases）
+
+可直接前往 [**Releases 最新版本页**](https://github.com/MaxCrazy1101/GamingBoxLite/releases/latest) 下载由 GitHub Actions 自动构建的压缩包：
+
+- **`GamingBoxLite-vX.Y.Z-win-x64-standalone.zip`（推荐，单文件免环境版）**：内置精简 .NET 运行时，**无需额外安装 .NET 11**，解压后双击 `GamingBoxLite.exe` 即可运行。
+- **`GamingBoxLite-vX.Y.Z-win-x64-fxdependent.zip`（轻量版）**：仅包含精简程序与配置，适合电脑已安装 `.NET 11 Windows Desktop Runtime (x64)` 的用户。
 
 ---
 
@@ -56,7 +68,8 @@
 GamingBoxLite.sln
 ├── Directory.Build.props                # 统一框架、分析器（AnalysisLevel=latest-recommended）配置
 ├── .editorconfig                        # C# / XAML 代码风格与 dotnet format 规则
-├── NuGet.Config                         # 清空外部源，零第三方 NuGet 依赖
+├── NuGet.Config                         # 仅保留官方 nuget.org 供单文件发布拉取运行时，无任何第三方包
+├── .github/workflows/                   # GitHub Actions 自动 CI Lint/测试与 Release 单文件打包
 ├── src/
 │   ├── GamingBoxLite.Core/              # 硬件协议编解码、原生 WMI COM 客户端、CfgMgr32/NVML、配置与定位计算
 │   └── GamingBoxLite.App/               # .NET 11 WPF Fluent UI、Mica 窗口、无依赖 Win32 托盘与 OSD
@@ -75,8 +88,8 @@ GamingBoxLite.sln
 ### 构建与测试
 
 ```powershell
-# 还原（零外部包）、严格编译与静态分析（警告视为错误）
-dotnet restore GamingBoxLite.sln --configfile .\NuGet.Config
+# 还原（零第三方 NuGet 包）、严格编译与静态分析（警告视为错误）
+dotnet restore GamingBoxLite.sln
 dotnet build GamingBoxLite.sln -c Release -warnaserror
 
 # 运行 51 项单元测试
