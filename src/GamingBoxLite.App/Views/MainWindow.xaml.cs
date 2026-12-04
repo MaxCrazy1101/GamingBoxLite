@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
 using GamingBoxLite.App.Native;
+using GamingBoxLite.App.Services;
 using GamingBoxLite.App.ViewModels;
 using GamingBoxLite.Core.Models;
 using GamingBoxLite.Core.Services;
@@ -16,6 +17,7 @@ public partial class MainWindow : Window
     private PixelPoint _lastAnchorPoint = new(1850, 1040);
     private long _lastDeactivatedTicks;
     private bool _allowRealClose;
+    private bool _suppressLocationSave;
 
     public MainWindow(MainViewModel viewModel)
     {
@@ -36,12 +38,14 @@ public partial class MainWindow : Window
         };
 
         _viewModel.PinnedModeChanged += OnPinnedModeChanged;
+        _viewModel.PropertyChanged += OnViewModelPropertyChanged;
 
         Deactivated += MainWindow_Deactivated;
         IsVisibleChanged += MainWindow_IsVisibleChanged;
         LocationChanged += MainWindow_LocationChanged;
 
         ApplyWindowModeAppearance(_viewModel.IsPinned);
+        Icon = TrayIconService.GetWindowIcon(_viewModel.PerformanceMode);
     }
 
     public void ShowAtStartup(PixelPoint trayAnchorPx)
@@ -50,6 +54,7 @@ public partial class MainWindow : Window
         ApplyWindowModeAppearance(_viewModel.IsPinned);
         PositionWindowForCurrentMode(trayAnchorPx);
         Show();
+        PositionWindowForCurrentMode(trayAnchorPx);
         Activate();
         Win32WindowInterop.ForceForegroundWindow(this);
         _ = _viewModel.RefreshAllAsync();
@@ -77,6 +82,18 @@ public partial class MainWindow : Window
         ShowFromActivation(trayAnchorPx);
     }
 
+    public void ToggleFromHotkey(PixelPoint trayAnchorPx)
+    {
+        _lastAnchorPoint = trayAnchorPx;
+        if (IsVisible)
+        {
+            Hide();
+            return;
+        }
+
+        ShowFromActivation(trayAnchorPx);
+    }
+
     public void ShowFromActivation(PixelPoint trayAnchorPx)
     {
         _lastAnchorPoint = trayAnchorPx;
@@ -89,6 +106,7 @@ public partial class MainWindow : Window
         }
 
         Show();
+        PositionWindowForCurrentMode(trayAnchorPx);
         Activate();
         Win32WindowInterop.ForceForegroundWindow(this);
         _ = _viewModel.RefreshAllAsync();
@@ -137,10 +155,33 @@ public partial class MainWindow : Window
     private void OnPinnedModeChanged(bool isPinned)
     {
         ApplyWindowModeAppearance(isPinned);
-        if (IsVisible)
+        if (!IsVisible)
         {
-            PositionWindowForCurrentMode(_lastAnchorPoint);
-            Activate();
+            return;
+        }
+
+        if (isPinned &&
+            _viewModel.Settings.PinnedLeftPx is null &&
+            Win32WindowInterop.TryGetWindowRectPixels(this, out PixelRect rect))
+        {
+            _viewModel.SavePinnedPosition(rect.Left, rect.Top);
+        }
+
+        Activate();
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainViewModel.PerformanceMode))
+        {
+            Icon = TrayIconService.GetWindowIcon(_viewModel.PerformanceMode);
+        }
+
+        if ((e.PropertyName == nameof(MainViewModel.IsSettingsOpen) ||
+             e.PropertyName == nameof(MainViewModel.IsMuxConfirmVisible)) &&
+            IsVisible)
+        {
+            KeepVisibleWindowInWorkArea();
         }
     }
 
@@ -160,29 +201,100 @@ public partial class MainWindow : Window
 
     private void PositionWindowForCurrentMode(PixelPoint anchorPx)
     {
-        UpdateLayout();
-        double widthDip = ActualWidth > 0 ? ActualWidth : Width;
-        double heightDip = ActualHeight > 0 ? ActualHeight : 560;
+        _ = Win32WindowInterop.EnsureWindowHandle(this);
 
-        if (_viewModel.IsPinned &&
-            _viewModel.Settings.PinnedLeft is double savedLeft &&
-            _viewModel.Settings.PinnedTop is double savedTop)
+        bool useSavedPinned = _viewModel.IsPinned &&
+                              _viewModel.Settings.PinnedLeftPx is int &&
+                              _viewModel.Settings.PinnedTopPx is int;
+
+        (PixelRect work, double sx, double sy) = useSavedPinned &&
+            _viewModel.Settings.PinnedLeftPx is int savedX &&
+            _viewModel.Settings.PinnedTopPx is int savedY
+            ? Win32WindowInterop.GetMonitorWorkAreaAndDpiForRect(savedX, savedY, 432, 410)
+            : Win32WindowInterop.GetMonitorWorkAreaAndDpiAtPoint(anchorPx);
+
+        double scaleX = sx > 0 ? sx : 1.0;
+        double scaleY = sy > 0 ? sy : 1.0;
+        double maxWorkHeightDip = (work.Height / scaleY) - 24.0;
+        MaxHeight = Math.Max(260.0, maxWorkHeightDip);
+
+        UpdateLayout();
+        (int widthPx, int heightPx) = MeasurePixelSize(scaleX, scaleY);
+
+        PixelPoint targetPx;
+        if (useSavedPinned &&
+            _viewModel.Settings.PinnedLeftPx is int pinnedX &&
+            _viewModel.Settings.PinnedTopPx is int pinnedY)
         {
-            (PixelRect work, double sx, double sy) = Win32WindowInterop.GetMonitorWorkAreaAndDpiForWindow(this);
-            DipPoint clamped = FlyoutPositionCalculator.ClampStandalonePosition(
-                work, savedLeft, savedTop, sx, sy, widthDip, heightDip);
-            Left = clamped.Left;
-            Top = clamped.Top;
-            return;
+            int marginPx = (int)Math.Round(8.0 * scaleX);
+            targetPx = FlyoutPositionCalculator.ClampStandalonePixelPosition(
+                work, pinnedX, pinnedY, widthPx, heightPx, marginPx);
+        }
+        else
+        {
+            int marginPx = (int)Math.Round(12.0 * scaleX);
+            targetPx = FlyoutPositionCalculator.CalculateFlyoutPixelPosition(
+                work, anchorPx, widthPx, heightPx, marginPx);
         }
 
-        (PixelRect monitorWork, double scaleX, double scaleY) =
-            Win32WindowInterop.GetMonitorWorkAreaAndDpiAtPoint(anchorPx);
+        SetPositionWithoutSaving(targetPx.X, targetPx.Y);
+    }
 
-        DipPoint pos = FlyoutPositionCalculator.CalculateFlyoutPosition(
-            monitorWork, anchorPx, scaleX, scaleY, widthDip, heightDip, marginDip: 12.0);
-        Left = pos.Left;
-        Top = pos.Top;
+    private void KeepVisibleWindowInWorkArea()
+    {
+        (PixelRect work, _, double sy) = Win32WindowInterop.GetMonitorWorkAreaAndDpiForWindow(this);
+        double scaleY = sy > 0 ? sy : 1.0;
+        MaxHeight = Math.Max(260.0, (work.Height / scaleY) - 24.0);
+
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            if (!IsVisible || !Win32WindowInterop.TryGetWindowRectPixels(this, out PixelRect rect) || rect.Width <= 0)
+            {
+                return;
+            }
+
+            (PixelRect curWork, double curSx, _) = Win32WindowInterop.GetMonitorWorkAreaAndDpiForWindow(this);
+            if (rect.Left >= curWork.Left &&
+                rect.Right <= curWork.Right &&
+                rect.Top >= curWork.Top &&
+                rect.Bottom <= curWork.Bottom)
+            {
+                return;
+            }
+
+            int marginPx = (int)Math.Round(8.0 * (curSx > 0 ? curSx : 1.0));
+            PixelPoint clamped = FlyoutPositionCalculator.ClampStandalonePixelPosition(
+                curWork, rect.Left, rect.Top, rect.Width, rect.Height, marginPx);
+            if (clamped.X != rect.Left || clamped.Y != rect.Top)
+            {
+                SetPositionWithoutSaving(clamped.X, clamped.Y);
+            }
+        });
+    }
+
+    private (int WidthPx, int HeightPx) MeasurePixelSize(double scaleX, double scaleY)
+    {
+        if (IsVisible && Win32WindowInterop.TryGetWindowRectPixels(this, out PixelRect rect) && rect.Width > 0 && rect.Height > 0)
+        {
+            return (rect.Width, rect.Height);
+        }
+
+        double wDip = ActualWidth > 0 ? ActualWidth : (DesiredSize.Width > 0 ? DesiredSize.Width : Width);
+        double hDip = ActualHeight > 0 ? ActualHeight : (DesiredSize.Height > 0 ? DesiredSize.Height : 410.0);
+        return ((int)Math.Round(wDip * scaleX), (int)Math.Round(hDip * scaleY));
+    }
+
+    private void SetPositionWithoutSaving(int leftPx, int topPx)
+    {
+        _suppressLocationSave = true;
+        try
+        {
+            Win32WindowInterop.SetWindowPositionPixels(this, leftPx, topPx);
+        }
+        finally
+        {
+            _suppressLocationSave = false;
+        }
     }
 
     private void MainWindow_Deactivated(object? sender, EventArgs e)
@@ -193,6 +305,8 @@ public partial class MainWindow : Window
         }
 
         _lastDeactivatedTicks = Environment.TickCount64;
+        _viewModel.CancelGraphicModeSwitch();
+        _viewModel.IsSettingsOpen = false;
         Hide();
     }
 
@@ -210,9 +324,13 @@ public partial class MainWindow : Window
 
     private void MainWindow_LocationChanged(object? sender, EventArgs e)
     {
-        if (_viewModel.IsPinned && IsVisible && IsLoaded)
+        if (!_suppressLocationSave &&
+            _viewModel.IsPinned &&
+            IsVisible &&
+            IsLoaded &&
+            Win32WindowInterop.TryGetWindowRectPixels(this, out PixelRect rect))
         {
-            _viewModel.SavePinnedPosition(Left, Top);
+            _viewModel.SavePinnedPosition(rect.Left, rect.Top);
         }
     }
 
@@ -264,4 +382,21 @@ public partial class MainWindow : Window
 
     private async void ToggleDownKey_Click(object sender, RoutedEventArgs e) =>
         await _viewModel.ToggleDownKeyModeAsync().ConfigureAwait(true);
+
+    private async void RefreshRateOption_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: MainViewModel.RefreshRateOption option })
+        {
+            await _viewModel.SetRefreshRateAsync(option.Hz).ConfigureAwait(true);
+        }
+    }
+
+    private void OpenSettings_Click(object sender, MouseButtonEventArgs e) =>
+        _viewModel.IsSettingsOpen = true;
+
+    private void DismissStatus_Click(object sender, RoutedEventArgs e) =>
+        _viewModel.DismissStatus();
+
+    private void CancelMuxScrim_Click(object sender, MouseButtonEventArgs e) =>
+        _viewModel.CancelGraphicModeSwitch();
 }

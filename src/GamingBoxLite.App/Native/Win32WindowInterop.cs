@@ -125,6 +125,39 @@ internal static unsafe class Win32WindowInterop
         return ReadMonitorInfoAndDpi(hMonitor);
     }
 
+    public static nint EnsureWindowHandle(Window window) => new WindowInteropHelper(window).EnsureHandle();
+
+    public static bool TryGetWindowRectPixels(Window window, out PixelRect rect)
+    {
+        nint hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd != 0 && GetWindowRect(hwnd, out RECT raw))
+        {
+            rect = new PixelRect(raw.Left, raw.Top, raw.Right, raw.Bottom);
+            return true;
+        }
+
+        rect = default;
+        return false;
+    }
+
+    public static void SetWindowPositionPixels(Window window, int leftPx, int topPx)
+    {
+        nint hwnd = new WindowInteropHelper(window).EnsureHandle();
+        if (hwnd != 0)
+        {
+            _ = SetWindowPos(hwnd, 0, leftPx, topPx, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    public static (PixelRect WorkArea, double ScaleX, double ScaleY) GetMonitorWorkAreaAndDpiForRect(
+        int leftPx, int topPx, int widthPx, int heightPx)
+    {
+        int centerX = leftPx + Math.Max(1, widthPx) / 2;
+        int centerY = topPx + Math.Max(1, heightPx) / 2;
+        nint hMonitor = MonitorFromPoint(new POINT(centerX, centerY), MONITOR_DEFAULTTONEAREST);
+        return ReadMonitorInfoAndDpi(hMonitor);
+    }
+
     public static PixelPoint GetCursorScreenPixelPoint()
     {
         return GetCursorPos(out POINT pt) ? new PixelPoint(pt.X, pt.Y) : new PixelPoint(1920, 1080);
@@ -208,6 +241,9 @@ internal static unsafe class Win32WindowInterop
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern bool SetWindowPos(
         nint hWnd, nint hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool GetWindowRect(nint hWnd, out RECT lpRect);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", ExactSpelling = true)]
     private static extern nint GetWindowLongPtr(nint hWnd, int nIndex);

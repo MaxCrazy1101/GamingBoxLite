@@ -20,9 +20,9 @@
 
 ## 核心特性
 
-- **组合窗口形态（托盘卡片 + 独立桌面窗口）**
-  - 默认左键点击系统托盘图标弹出 Windows 11 **Mica** 磨砂卡片（点击外部自动收起）。
-  - 点击顶部 `📌` 图钉按钮（或托盘右键菜单）可随时固定为可拖动、有任务栏图标的独立桌面窗口，并记忆窗口位置与置顶偏好。
+- **紧凑双视图窗口形态（托盘卡片 + 独立桌面窗口）**
+  - 采用主控与 `⚙️` 设置页同格分层的 **Mica** 定高紧凑卡片设计，默认左键点击系统托盘图标在托盘旁精准弹出（点击外部自动收起）。
+  - 点击顶部 `📌` 图钉按钮（或托盘右键菜单）可随时固定为可拖动、有任务栏图标的独立桌面窗口，并记忆物理像素位置与置顶偏好；托盘图标与任务栏/窗口图标均会实时随性能模式呈现 **安静蓝 / 均衡绿 / 极速橙** 三色状态。
 - **Per-Monitor DPI v2 原生适配**
   - 声明 `PerMonitorV2` 感知，根据目标显示器工作区与缩放倍率（100%–200%+）实时计算物理像素到 WPF DIP 的精确位置，彻底告别跨屏移动与 DPI 切换错位。
 - **三档性能模式与电源智能联动**
@@ -37,6 +37,10 @@
 - **硬件快捷开关与免 UAC 自启**
   - 触控板开关（`0x0A00/0`）、Fn 键锁定（`0x0A00/1`）、Win 键锁定（`0x0A00/2`）、方向键/小键盘切换（`0x0A00/4`，机型不支持时自动隐藏）。
   - 支持通过 Windows 计划任务（`HighestAvailable`）注册开机静默启动托盘（`--tray`），无需每次弹 UAC 确认框。
+- **全面接管小米原厂 `OSD Utility` 热键与屏幕刷新率**
+  - **屏幕刷新率切换（`Fn + S` / 界面开关）**：自动识别笔记本内建屏幕支持的所有刷新率档位（如 `72 Hz` / `144 Hz`），支持 `Fn + S` 热键循环切换、主面板/托盘右键直接选择，以及可选的「电池供电自动切换低刷新率」省电联动。
+  - **智控中心物理按键**：一键按下直接呼出 / 收起 `GamingBoxLite` 面板，无需依赖旧版注册表查找路径。
+  - **完整 OSD 与系统快捷按键接管**：原生接管键盘背光亮度调节 OSD（`0–10` 档及自动感应 `0x80`）、截图键（`Win + Shift + S`）、计算器键、大小写 / NumLock 状态 OSD（可配置开关）、Win 键屏蔽提示以及低功率电源/接口/耳麦插孔异常提醒。
 
 ---
 
@@ -58,7 +62,8 @@
 | `0x0900` | 风扇与温度遥测 | 解析 CPU/GPU RPM、CPU 温度与 EC GPU 温度（`Aux`/`TSR7`） |
 | `0x0A00` | 硬件开关读/写 | SubID `0` 触控板（反极性 `0`=开/`1`=关）、`1` Fn 锁、`2` Win 键锁、`4` 方向键 |
 | `0x0B00` | 显卡直连 MUX 切换 | `0`=混合输出, `1`=独显直连（写入后需重启生效） |
-| `HID_EVENT20` | 机身快捷键通知 | `0x16` 性能模式热键、`0x06` 触控板、`0x07` Fn 锁 |
+| `HID_EVENT20` | 机身快捷键通知 | `0x02` 截图、`0x05` 背光、`0x06` 触控板、`0x07` Fn 锁、`0x09` CapsLock、`0x0A` 智控中心键、`0x0B` 计算器、`0x0D` NumLock、`0x16` 性能模式、`0x17` Win 键拦截、`0x1A` 刷新率 (`Fn+S`) |
+| `HID_EVENT21..23` | 电源与外设告警 | `0x04 0x01 0x01/0x02` 充电接口/功率告警、`0x04 0x02` 耳麦插孔提示 |
 
 ---
 
@@ -74,7 +79,7 @@ GamingBoxLite.sln
 │   ├── GamingBoxLite.Core/              # 硬件协议编解码、原生 WMI COM 客户端、CfgMgr32/NVML、配置与定位计算
 │   └── GamingBoxLite.App/               # .NET 11 WPF Fluent UI、Mica 窗口、无依赖 Win32 托盘与 OSD
 └── tests/
-    └── GamingBoxLite.Tests/             # 协议、DPI 定位、计划任务 XML 与真机抓包回归测试（51 项）
+    └── GamingBoxLite.Tests/             # 协议、DPI 定位、刷新率归一化、计划任务 XML 与真机抓包回归测试（79 项）
 ```
 
 ---
@@ -92,7 +97,7 @@ GamingBoxLite.sln
 dotnet restore GamingBoxLite.sln
 dotnet build GamingBoxLite.sln -c Release -warnaserror
 
-# 运行 51 项单元测试
+# 运行 79 项单元测试
 dotnet run --project tests\GamingBoxLite.Tests\GamingBoxLite.Tests.csproj -c Release
 
 # 运行无提权 UI 布局与 DPI 自检（Mock 模式）
@@ -107,7 +112,21 @@ dotnet run --project src\GamingBoxLite.App\GamingBoxLite.App.csproj -c Release -
 | `--demo` | 使用 `MockHardwareController` 演示 UI（不访问真实 BIOS WMI） |
 | `--no-elevate` | 不自动请求 UAC 管理员提权（调试用） |
 | `--probe [outFile]` | 只读探测全部 MIFS WMI 接口与显卡状态并输出 JSON 报告 |
-| `--self-test-ui` | 自动校验 Flyout/独立窗口切换与多档 DPI 布局计算 |
+| `--listen-events [--seconds N]` | 控制台实时抓包并解码 `root\wmi` `HID_EVENT20..23` 原始硬件事件 |
+| `--self-test-ui` | 自动校验 Flyout/独立窗口切换、刷新率切换与多档 DPI 布局计算 |
+
+---
+
+## 安全卸载原厂 `GamingBox` 与 `OSD Utility`
+
+`GamingBoxLite` 已接管原厂 `GamingBox` 全部底层调优与 `OSD Utility` 的全部有用功能。在确认软件运行正常后，如需卸载原厂 `OSD Utility`，建议**先将微软签名的飞行模式 HID 驱动保留到系统驱动库**再执行卸载：
+
+```powershell
+# 1. 以管理员身份备份安装 RadioControl 飞行模式键驱动到 Windows DriverStore
+pnputil /add-driver "C:\Program Files\MI\OSD Utility\1.1.0.409\Drivers\RadioControl.inf" /install
+
+# 2. 随后即可在“设置 -> 应用 -> 已安装的应用”中安全卸载 MI OSD Utility 与原厂 GamingBox
+```
 
 ---
 

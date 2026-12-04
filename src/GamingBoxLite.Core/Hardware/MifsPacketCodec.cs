@@ -209,43 +209,127 @@ public static class MifsPacketCodec
     public static bool TryParseHidEvent(ReadOnlySpan<byte> eventDetail, out HidHotkeyEvent? hotkeyEvent)
     {
         hotkeyEvent = null;
-        if (eventDetail.Length < 3 || eventDetail[0] != 0x01)
+        if (eventDetail.Length < 3)
         {
             return false;
         }
 
+        byte category = eventDetail[0];
         byte cmd = eventDetail[1];
         byte val = eventDetail[2];
 
-        switch (cmd)
+        if (category == 0x01)
         {
-            case 0x16 when TryMapPerformanceMode(val, out PerformanceMode parsedMode):
-                hotkeyEvent = new HidHotkeyEvent(
-                    HidHotkeyType.PerformanceModeChanged,
-                    cmd,
-                    val,
-                    PerformanceMode: parsedMode);
-                return true;
+            switch (cmd)
+            {
+                case 0x02:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.SnippingKeyPressed, cmd, val);
+                    return true;
 
-            case 0x06:
-                hotkeyEvent = new HidHotkeyEvent(
-                    HidHotkeyType.TouchpadToggled,
-                    cmd,
-                    val,
-                    BoolState: val == 1);
-                return true;
+                case 0x05 when val == 0x80:
+                    hotkeyEvent = new HidHotkeyEvent(
+                        HidHotkeyType.KeyboardBacklightChanged,
+                        cmd,
+                        val,
+                        IsBacklightAuto: true);
+                    return true;
 
-            case 0x07:
-                hotkeyEvent = new HidHotkeyEvent(
-                    HidHotkeyType.FnLockToggled,
-                    cmd,
-                    val,
-                    BoolState: val == 1);
-                return true;
+                case 0x05 when val <= 0x0A:
+                    hotkeyEvent = new HidHotkeyEvent(
+                        HidHotkeyType.KeyboardBacklightChanged,
+                        cmd,
+                        val,
+                        BacklightLevel: val);
+                    return true;
 
-            default:
-                return false;
+                case 0x06:
+                    hotkeyEvent = new HidHotkeyEvent(
+                        HidHotkeyType.TouchpadToggled,
+                        cmd,
+                        val,
+                        BoolState: val == 1);
+                    return true;
+
+                case 0x07:
+                    hotkeyEvent = new HidHotkeyEvent(
+                        HidHotkeyType.FnLockToggled,
+                        cmd,
+                        val,
+                        BoolState: val == 1);
+                    return true;
+
+                case 0x09:
+                    hotkeyEvent = new HidHotkeyEvent(
+                        HidHotkeyType.CapsLockChanged,
+                        cmd,
+                        val,
+                        BoolState: val == 1);
+                    return true;
+
+                case 0x0A:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.GamingBoxKeyPressed, cmd, val);
+                    return true;
+
+                case 0x0B:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.CalculatorKeyPressed, cmd, val);
+                    return true;
+
+                case 0x0D:
+                    hotkeyEvent = new HidHotkeyEvent(
+                        HidHotkeyType.NumLockChanged,
+                        cmd,
+                        val,
+                        BoolState: val == 1);
+                    return true;
+
+                case 0x16 when TryMapPerformanceMode(val, out PerformanceMode parsedMode):
+                    hotkeyEvent = new HidHotkeyEvent(
+                        HidHotkeyType.PerformanceModeChanged,
+                        cmd,
+                        val,
+                        PerformanceMode: parsedMode);
+                    return true;
+
+                case 0x17:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.WinKeyBlockedNotification, cmd, val);
+                    return true;
+
+                case 0x18:
+                case 0x19:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.ScreenSaverKeyPressed, cmd, val);
+                    return true;
+
+                case 0x1A:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.DisplayRefreshRateHotkey, cmd, val);
+                    return true;
+
+                default:
+                    return false;
+            }
         }
+
+        if (category == 0x04)
+        {
+            switch (cmd)
+            {
+                case 0x01 when val == 0x01:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.ChargerWrongSocketWarning, cmd, val);
+                    return true;
+
+                case 0x01 when val == 0x02:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.ChargerLowPowerWarning, cmd, val);
+                    return true;
+
+                case 0x02:
+                    hotkeyEvent = new HidHotkeyEvent(HidHotkeyType.AudioJackWarning, cmd, val);
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        return false;
     }
 
     public static string ToHexString(ReadOnlySpan<byte> buffer) => Convert.ToHexString(buffer);

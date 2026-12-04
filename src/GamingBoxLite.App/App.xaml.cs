@@ -47,6 +47,13 @@ public partial class App : Application
             return;
         }
 
+        if (HasArg(args, "--listen-events"))
+        {
+            int code = await RunListenEventsCliAsync(args).ConfigureAwait(true);
+            Shutdown(code);
+            return;
+        }
+
         if (HasArg(args, "--self-test-ui"))
         {
             int code = await RunSelfTestUiAsync().ConfigureAwait(true);
@@ -97,7 +104,14 @@ public partial class App : Application
         MainWindow = _mainWindow;
 
         _viewModel.OsdRequested += (title, value) => _osdWindow.ShowMessage(title, value);
-        _viewModel.TrayStatusChanged += (mode, tip) => _trayIcon?.UpdateStatus(mode, tip);
+        _viewModel.TrayStatusChanged += (mode, tip) => _ = _trayIcon?.UpdateStatus(mode, tip);
+        _viewModel.ToggleMainWindowRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (_mainWindow is not null && _trayIcon is not null)
+            {
+                _mainWindow.ToggleFromHotkey(_trayIcon.GetTrayAnchorPoint());
+            }
+        });
 
         _trayIcon = new TrayIconService();
         _trayMenu = BuildTrayContextMenu();
@@ -117,8 +131,8 @@ public partial class App : Application
             Dispatcher.BeginInvoke(async () => await _viewModel.HandlePowerBroadcastAsync().ConfigureAwait(true));
         };
 
-        await _viewModel.InitializeAsync().ConfigureAwait(true);
-        _trayIcon.UpdateStatus(_viewModel.PerformanceMode, $"GamingBoxLite · {_viewModel.GraphicModeLabel}");
+        await _viewModel.InitializeAsync(applyStartupPowerPolicy: startInTray).ConfigureAwait(true);
+        _ = _trayIcon.UpdateStatus(_viewModel.PerformanceMode, _viewModel.TrayTooltipText);
 
         if (!startInTray)
         {
@@ -162,6 +176,10 @@ public partial class App : Application
         var turboItem = new MenuItem { Header = "极速模式", IsCheckable = true };
         turboItem.Click += async (_, _) => { if (_viewModel is not null) await _viewModel.SetPerformanceModeAsync(PerformanceMode.Turbo, true); };
 
+        var refreshSeparator = new Separator { Visibility = Visibility.Collapsed };
+        var refreshItems = new List<MenuItem>();
+        var exitSeparator = new Separator();
+
         var exitItem = new MenuItem { Header = "退出 GamingBoxLite" };
         exitItem.Click += (_, _) => ExitApplication();
 
@@ -173,6 +191,41 @@ public partial class App : Application
             balanceItem.IsChecked = _viewModel.IsBalanceMode;
             turboItem.IsChecked = _viewModel.IsTurboMode;
             turboItem.IsEnabled = _viewModel.CanUseTurbo;
+
+            foreach (MenuItem oldItem in refreshItems)
+            {
+                menu.Items.Remove(oldItem);
+            }
+            refreshItems.Clear();
+
+            if (_viewModel.IsRefreshRateSupported)
+            {
+                refreshSeparator.Visibility = Visibility.Visible;
+                int insertIndex = menu.Items.IndexOf(exitSeparator);
+                foreach (int hz in _viewModel.SupportedRefreshRates)
+                {
+                    int capturedHz = hz;
+                    var hzItem = new MenuItem
+                    {
+                        Header = $"刷新率 {capturedHz} Hz",
+                        IsCheckable = true,
+                        IsChecked = capturedHz == _viewModel.CurrentRefreshRateHz
+                    };
+                    hzItem.Click += async (_, _) =>
+                    {
+                        if (_viewModel is not null)
+                        {
+                            await _viewModel.SetRefreshRateAsync(capturedHz, showOsd: true).ConfigureAwait(true);
+                        }
+                    };
+                    menu.Items.Insert(insertIndex++, hzItem);
+                    refreshItems.Add(hzItem);
+                }
+            }
+            else
+            {
+                refreshSeparator.Visibility = Visibility.Collapsed;
+            }
         };
 
         menu.Items.Add(openItem);
@@ -181,7 +234,8 @@ public partial class App : Application
         menu.Items.Add(quietItem);
         menu.Items.Add(balanceItem);
         menu.Items.Add(turboItem);
-        menu.Items.Add(new Separator());
+        menu.Items.Add(refreshSeparator);
+        menu.Items.Add(exitSeparator);
         menu.Items.Add(exitItem);
         return menu;
     }
@@ -326,10 +380,105 @@ public partial class App : Application
         return report.Entries.All(x => x.Success) ? 0 : 1;
     }
 
+    private static async Task<int> RunListenEventsCliAsync(string[] args)
+    {
+        _ = Win32WindowInterop.TryAttachParentConsole();
+
+        int? durationSeconds = null;
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--seconds", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(args[i + 1], out int parsed) &&
+                parsed > 0)
+            {
+                durationSeconds = parsed;
+                break;
+            }
+        }
+
+        bool elevated = MifsHardwareController.IsProcessElevated();
+        if (!elevated)
+        {
+            Console.Error.WriteLine("[WARN] Process is not elevated; root\\wmi HID_EVENT subscription may fail.");
+        }
+
+        using var stopCts = durationSeconds is int seconds
+            ? new CancellationTokenSource(TimeSpan.FromSeconds(seconds))
+            : new CancellationTokenSource();
+        using var controller = new MifsHardwareController();
+
+        int exitCode = 0;
+
+        void OnCancelKeyPress(object? _, ConsoleCancelEventArgs ev)
+        {
+            ev.Cancel = true;
+            try
+            {
+                stopCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        void OnRawWmiEvent(string className, byte[] detail)
+        {
+            string hex = MifsPacketCodec.ToHexString(detail);
+            bool parsedOk = MifsPacketCodec.TryParseHidEvent(detail, out HidHotkeyEvent? evt) && evt is not null;
+            string summary = parsedOk ? evt!.ToString() : "Unmapped";
+            Console.WriteLine($"[{DateTime.Now:HH:mm:ss.fff}] {className} Raw={hex} -> {summary}");
+        }
+
+        void OnDiagnosticsLogged(string msg)
+        {
+            Console.Error.WriteLine($"[DIAG {DateTime.Now:HH:mm:ss.fff}] {msg}");
+            if (msg.Contains("stopped", StringComparison.OrdinalIgnoreCase))
+            {
+                Volatile.Write(ref exitCode, elevated ? 1 : 2);
+                try
+                {
+                    stopCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        controller.RawWmiEventReceived += OnRawWmiEvent;
+        controller.DiagnosticsLogged += OnDiagnosticsLogged;
+        Console.CancelKeyPress += OnCancelKeyPress;
+        try
+        {
+            bool started = await controller.StartMonitoringAsync().ConfigureAwait(true);
+            if (!started)
+            {
+                return elevated ? 1 : 2;
+            }
+
+            Console.WriteLine(durationSeconds is int sec
+                ? $"Listening for root\\wmi HID_EVENT20..23 events for {sec}s (Ctrl+C to stop)..."
+                : "Listening for root\\wmi HID_EVENT20..23 events (Ctrl+C to stop)...");
+            await Task.Delay(Timeout.InfiniteTimeSpan, stopCts.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            Console.CancelKeyPress -= OnCancelKeyPress;
+            controller.DiagnosticsLogged -= OnDiagnosticsLogged;
+            controller.RawWmiEventReceived -= OnRawWmiEvent;
+        }
+
+        return Volatile.Read(ref exitCode);
+    }
+
     private static async Task<int> RunSelfTestUiAsync()
     {
         _ = Win32WindowInterop.TryAttachParentConsole();
         string tempSettings = Path.Combine(Path.GetTempPath(), $"GamingBoxLite_SelfTest_{Environment.ProcessId}.json");
+        string tempTraySettings = Path.Combine(Path.GetTempPath(), $"GamingBoxLite_SelfTestTray_{Environment.ProcessId}.json");
 
         try
         {
@@ -338,10 +487,11 @@ public partial class App : Application
             var vm = new MainViewModel(mock, settingsService, canManageAutoStart: false);
 
             var osd = new OsdWindow();
+            vm.OsdRequested += (title, value) => osd.ShowMessage(title, value);
             var win = new MainWindow(vm);
             await vm.InitializeAsync().ConfigureAwait(true);
 
-            // 1. Test Flyout mode
+            // 1. Test compact Flyout Main View
             win.ShowAtStartup(new PixelPoint(1850, 1050));
             await Task.Delay(120).ConfigureAwait(true);
             win.UpdateLayout();
@@ -351,43 +501,140 @@ public partial class App : Application
                 return 1;
             }
 
-            int flyoutButtons = CountVisibleButtons(win);
-            if (flyoutButtons != 6)
+            if (win.ActualHeight >= 500)
             {
-                Console.Error.WriteLine($"[SELF-TEST FAIL] Expected 6 visible buttons in Flyout mode, found {flyoutButtons}.");
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Expected compact Main View height < 500 DIP, found {win.ActualHeight:F1}.");
                 return 1;
             }
 
-            if (win.FindName("TurboModeButton") is not Button turboBtn || turboBtn.ActualWidth < 95)
+            double mainWidth = win.ActualWidth;
+            double mainHeight = win.ActualHeight;
+
+            int flyoutButtons = CountVisibleButtons(win);
+            if (flyoutButtons != 8)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Expected 8 visible buttons in Flyout mode, found {flyoutButtons}.");
+                return 1;
+            }
+
+            if (win.FindName("TurboModeButton") is not Button turboBtn || turboBtn.ActualWidth < 105)
             {
                 Console.Error.WriteLine($"[SELF-TEST FAIL] TurboModeButton did not stretch across column (ActualWidth={(win.FindName("TurboModeButton") as FrameworkElement)?.ActualWidth}).");
                 return 1;
             }
 
-            if (win.FindName("DiscreteMuxButton") is not Button discreteBtn || discreteBtn.ActualWidth < 145)
+            if (win.FindName("DiscreteMuxButton") is not Button discreteBtn || discreteBtn.ActualWidth < 80)
             {
                 Console.Error.WriteLine($"[SELF-TEST FAIL] DiscreteMuxButton did not stretch across column (ActualWidth={(win.FindName("DiscreteMuxButton") as FrameworkElement)?.ActualWidth}).");
                 return 1;
             }
 
-            // 2. Test DPI recalculation across 100%, 125%, 150%, 200%, 100%
-            foreach (double scale in new[] { 1.0, 1.25, 1.5, 2.0, 1.0 })
+            // 2. Test Settings View toggle, constant height across views/options/MUX overlays, and stationary position
+            bool hadBeforeRect = Win32WindowInterop.TryGetWindowRectPixels(win, out PixelRect beforeSettingsRect);
+            vm.IsSettingsOpen = true;
+            await Task.Delay(100).ConfigureAwait(true);
+            win.UpdateLayout();
+            if (win.FindName("SettingsPanel") is not StackPanel { IsVisible: true } ||
+                win.FindName("MainControlPanel") is not StackPanel { IsVisible: false } ||
+                Math.Abs(win.ActualHeight - mainHeight) >= 0.5)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Settings View state or height changed: Main={mainHeight:F1}, Settings={win.ActualHeight:F1}.");
+                return 1;
+            }
+
+            // Collapsing sub-options inside Settings View must not shrink window height
+            vm.AutoSwitchPowerMode = false;
+            await Task.Delay(60).ConfigureAwait(true);
+            win.UpdateLayout();
+            if (Math.Abs(win.ActualHeight - mainHeight) >= 0.5)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Collapsing Settings options changed height: Main={mainHeight:F1}, Current={win.ActualHeight:F1}.");
+                return 1;
+            }
+
+            vm.AutoSwitchPowerMode = true;
+            await Task.Delay(60).ConfigureAwait(true);
+            win.UpdateLayout();
+
+            if (hadBeforeRect &&
+                Win32WindowInterop.TryGetWindowRectPixels(win, out PixelRect afterSettingsRect) &&
+                (beforeSettingsRect.Left != afterSettingsRect.Left || beforeSettingsRect.Top != afterSettingsRect.Top))
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Window jumped on settings toggle: ({beforeSettingsRect.Left},{beforeSettingsRect.Top}) -> ({afterSettingsRect.Left},{afterSettingsRect.Top}).");
+                return 1;
+            }
+
+            Console.WriteLine($"[SELF-TEST INFO] MainView={mainWidth:F0}x{mainHeight:F1} DIP, SettingsView={win.ActualWidth:F0}x{win.ActualHeight:F1} DIP");
+
+            vm.IsSettingsOpen = false;
+            await Task.Delay(80).ConfigureAwait(true);
+            win.UpdateLayout();
+
+            // MUX confirmation modal and toast banner must not alter window height
+            vm.RequestGraphicModeSwitch(GraphicMode.DiscreteOnly);
+            await Task.Delay(60).ConfigureAwait(true);
+            win.UpdateLayout();
+            if (!vm.IsMuxConfirmVisible || Math.Abs(win.ActualHeight - mainHeight) >= 0.5)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] MUX confirm overlay changed height: Main={mainHeight:F1}, Current={win.ActualHeight:F1}.");
+                return 1;
+            }
+
+            await vm.ConfirmGraphicModeSwitchAsync(rebootNow: false).ConfigureAwait(true);
+            await Task.Delay(60).ConfigureAwait(true);
+            win.UpdateLayout();
+            if (!vm.HasStatusMessage || Math.Abs(win.ActualHeight - mainHeight) >= 0.5)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Status toast overlay changed height: Main={mainHeight:F1}, Current={win.ActualHeight:F1}.");
+                return 1;
+            }
+
+            vm.DismissStatus();
+            await Task.Delay(40).ConfigureAwait(true);
+            win.UpdateLayout();
+
+            // 3. Test physical-pixel DPI recalculation across 100%, 125%, 150%, 175%, 200%, and 1080p high-DPI bounds
+            foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0, 1.0 })
             {
                 var work = new PixelRect(0, 0, (int)(1920 * scale), (int)(1032 * scale));
                 var anchor = new PixelPoint((int)(1850 * scale), (int)(1050 * scale));
-                DipPoint pos = FlyoutPositionCalculator.CalculateFlyoutPosition(
-                    work, anchor, scale, scale, win.ActualWidth, win.ActualHeight);
-                win.Left = pos.Left;
-                win.Top = pos.Top;
+                PixelPoint pos = FlyoutPositionCalculator.CalculateFlyoutPixelPosition(
+                    work,
+                    anchor,
+                    (int)Math.Round(win.ActualWidth * scale),
+                    (int)Math.Round(win.ActualHeight * scale),
+                    (int)Math.Round(12 * scale));
+                Win32WindowInterop.SetWindowPositionPixels(win, pos.X, pos.Y);
                 win.UpdateLayout();
-                if (double.IsNaN(win.Left) || double.IsNaN(win.Top) || win.ActualWidth < 300 || win.ActualHeight < 200)
+                if (pos.X < work.Left || pos.Y < work.Top || win.ActualWidth < 380 || win.ActualHeight < 200)
                 {
                     Console.Error.WriteLine($"[SELF-TEST FAIL] Invalid layout at scale {scale}.");
                     return 1;
                 }
             }
 
-            // 3. Test Pinned standalone mode & Deactivated non-hiding
+            // Check 1080p @ 150% (672 DIP work height) and 1080p @ 200% (492 DIP work height) clamping
+            foreach ((double scale, int workHeightPx) in new[] { (1.5, 1008), (2.0, 984) })
+            {
+                var work1080 = new PixelRect(0, 0, 1920, workHeightPx);
+                var anchor1080 = new PixelPoint(1850, workHeightPx + 10);
+                double workHeightDip = workHeightPx / scale;
+                double clampedMaxHeight = Math.Max(260.0, workHeightDip - 24.0);
+                int windowHeightPx = (int)Math.Round(Math.Min(win.ActualHeight, clampedMaxHeight) * scale);
+                PixelPoint pos = FlyoutPositionCalculator.CalculateFlyoutPixelPosition(
+                    work1080,
+                    anchor1080,
+                    (int)Math.Round(win.ActualWidth * scale),
+                    windowHeightPx,
+                    (int)Math.Round(12 * scale));
+                if (pos.Y < 0 || pos.Y + windowHeightPx > workHeightPx)
+                {
+                    Console.Error.WriteLine($"[SELF-TEST FAIL] 1080p high-DPI overflow at {scale * 100:0}%: TopPx={pos.Y}, WorkPx={workHeightPx}.");
+                    return 1;
+                }
+            }
+
+            // 4. Test Pinned standalone mode & Deactivated non-hiding
             vm.IsPinned = true;
             await Task.Delay(80).ConfigureAwait(true);
             win.UpdateLayout();
@@ -399,21 +646,156 @@ public partial class App : Application
             }
 
             int pinnedButtons = CountVisibleButtons(win);
-            if (pinnedButtons != 7)
+            if (pinnedButtons != 9)
             {
-                Console.Error.WriteLine($"[SELF-TEST FAIL] Expected 7 visible buttons in Pinned mode, found {pinnedButtons}.");
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Expected 9 visible buttons in Pinned mode, found {pinnedButtons}.");
                 return 1;
             }
 
-            // 4. Test returning to Flyout mode + OSD
+            // 5. Test refresh rate control, OSD hotkeys, and power race coalescing
+            if (vm.CurrentRefreshRateHz != 144 || vm.RefreshRateOptions.Count != 2)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Unexpected initial refresh state: Hz={vm.CurrentRefreshRateHz}, Count={vm.RefreshRateOptions.Count}.");
+                return 1;
+            }
+
+            await vm.SetRefreshRateAsync(72, showOsd: true).ConfigureAwait(true);
+            if (vm.CurrentRefreshRateHz != 72)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Expected 72 Hz after SetRefreshRateAsync, found {vm.CurrentRefreshRateHz}.");
+                return 1;
+            }
+
+            mock.SimulateHotkey(new HidHotkeyEvent(HidHotkeyType.DisplayRefreshRateHotkey, 0x1A, 0x00));
+            await Task.Delay(80).ConfigureAwait(true);
+            if (vm.CurrentRefreshRateHz != 144)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Expected Fn+S hotkey to cycle back to 144 Hz, found {vm.CurrentRefreshRateHz}.");
+                return 1;
+            }
+
+            // Review #1 regression test: rapid unplug -> 15ms -> replug must settle to AC Balance + 144 Hz
+            vm.AutoSwitchRefreshRate = true;
+            mock.SimulatedModeSwitchDelayMs = 60;
+            mock.SetPowerStatus(false, 85);
+            Task unplugTask = vm.HandlePowerBroadcastAsync();
+            await Task.Delay(15).ConfigureAwait(true);
+            mock.SetPowerStatus(true, 85);
+            Task replugTask = vm.HandlePowerBroadcastAsync();
+            await Task.WhenAll(unplugTask, replugTask).ConfigureAwait(true);
+            mock.SimulatedModeSwitchDelayMs = 0;
+
+            if (!vm.IsAcOnline || vm.PerformanceMode != PerformanceMode.Balance || vm.CurrentRefreshRateHz != 144)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Power race failed: AC={vm.IsAcOnline}, Mode={vm.PerformanceMode}, Hz={vm.CurrentRefreshRateHz}.");
+                return 1;
+            }
+
+            // Review #2 regression test: battery startup aligns only when applyStartupPowerPolicy == true (--tray)
+            var traySettingsService = new SettingsService(tempTraySettings);
+            traySettingsService.Save(new AppSettings
+            {
+                AutoSwitchPowerMode = true,
+                BatteryPreferredMode = PerformanceMode.Quiet,
+                AutoSwitchRefreshRate = true
+            });
+
+            using var batteryMock = new MockHardwareController();
+            batteryMock.SetPowerStatus(false, 80);
+            var manualOpenVm = new MainViewModel(batteryMock, traySettingsService, canManageAutoStart: false);
+            await manualOpenVm.InitializeAsync(applyStartupPowerPolicy: false).ConfigureAwait(true);
+            if (manualOpenVm.CurrentRefreshRateHz != 144 || manualOpenVm.PerformanceMode != PerformanceMode.Balance)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] Manual open altered battery state unexpectedly: Mode={manualOpenVm.PerformanceMode}, Hz={manualOpenVm.CurrentRefreshRateHz}.");
+                return 1;
+            }
+
+            var trayBootVm = new MainViewModel(batteryMock, traySettingsService, canManageAutoStart: false);
+            await trayBootVm.InitializeAsync(applyStartupPowerPolicy: true).ConfigureAwait(true);
+            if (trayBootVm.CurrentRefreshRateHz != 72 || trayBootVm.PerformanceMode != PerformanceMode.Quiet)
+            {
+                Console.Error.WriteLine($"[SELF-TEST FAIL] --tray battery startup did not align policy: Mode={trayBootVm.PerformanceMode}, Hz={trayBootVm.CurrentRefreshRateHz}.");
+                return 1;
+            }
+
+            mock.SimulateHotkey(new HidHotkeyEvent(HidHotkeyType.KeyboardBacklightChanged, 0x05, 0x08, BacklightLevel: 8));
+            mock.SimulateHotkey(new HidHotkeyEvent(HidHotkeyType.CapsLockChanged, 0x09, 0x01, BoolState: true));
+            await Task.Delay(80).ConfigureAwait(true);
+
             vm.IsPinned = false;
             await vm.SetPerformanceModeAsync(PerformanceMode.Turbo, showOsd: false).ConfigureAwait(true);
+
+            // 6. Test tray state recovery across WM_DPICHANGED / TaskbarCreated and dynamic window icon sync
+            bool shellHasIcon = true;
+            bool simulatedAdded = false;
+            bool recovered = TrayIconService.SyncNotifyIcon(
+                ref simulatedAdded,
+                msg => msg switch
+                {
+                    0 => !shellHasIcon && (shellHasIcon = true), // NIM_ADD
+                    1 => shellHasIcon,                           // NIM_MODIFY
+                    _ => false
+                });
+            if (!recovered || !simulatedAdded)
+            {
+                Console.Error.WriteLine("[SELF-TEST FAIL] SyncNotifyIcon failed to fall back to NIM_MODIFY when shell still held the icon.");
+                return 1;
+            }
+
+            shellHasIcon = false;
+            bool reAddedAfterExplorerRestart = TrayIconService.SyncNotifyIcon(
+                ref simulatedAdded,
+                msg => msg switch
+                {
+                    0 => !shellHasIcon && (shellHasIcon = true),
+                    1 => shellHasIcon,
+                    _ => false
+                });
+            if (!reAddedAfterExplorerRestart || !simulatedAdded || !shellHasIcon)
+            {
+                Console.Error.WriteLine("[SELF-TEST FAIL] SyncNotifyIcon failed to fall back to NIM_ADD after Explorer restart.");
+                return 1;
+            }
+
+            await vm.SetPerformanceModeAsync(PerformanceMode.Quiet, showOsd: false).ConfigureAwait(true);
+            ImageSource? quietIcon = win.Icon;
+            await vm.SetPerformanceModeAsync(PerformanceMode.Balance, showOsd: false).ConfigureAwait(true);
+            ImageSource? balanceIcon = win.Icon;
+            await vm.SetPerformanceModeAsync(PerformanceMode.Turbo, showOsd: false).ConfigureAwait(true);
+            ImageSource? turboIcon = win.Icon;
+            if (quietIcon is null ||
+                balanceIcon is null ||
+                turboIcon is null ||
+                !quietIcon.IsFrozen ||
+                !balanceIcon.IsFrozen ||
+                !turboIcon.IsFrozen ||
+                ReferenceEquals(quietIcon, balanceIcon) ||
+                ReferenceEquals(balanceIcon, turboIcon) ||
+                ReferenceEquals(quietIcon, turboIcon))
+            {
+                Console.Error.WriteLine("[SELF-TEST FAIL] MainWindow.Icon did not update cleanly across Quiet/Balance/Turbo modes.");
+                return 1;
+            }
+
+            using var testTray = new TrayIconService();
+            if (testTray.IsRegistered)
+            {
+                if (!testTray.SimulateDpiChangedForSelfTest(144) ||
+                    !testTray.SimulateTaskbarCreatedForSelfTest() ||
+                    !testTray.UpdateStatus(PerformanceMode.Turbo, "SelfTest") ||
+                    !testTray.IsRegistered)
+                {
+                    Console.Error.WriteLine("[SELF-TEST FAIL] Live TrayIconService failed to update after DPI or TaskbarCreated recovery.");
+                    return 1;
+                }
+            }
+
             osd.ShowMessage("性能模式", "极速模式 (SelfTest)");
             await Task.Delay(100).ConfigureAwait(true);
 
             osd.Close();
             win.ForceClose();
-            Console.WriteLine("[SELF-TEST PASS] Combined-mode Flyout/Pinned & Per-Monitor DPI layout verified.");
+            Console.WriteLine("[SELF-TEST PASS] Compact dual-view Flyout/Pinned, high-DPI bounds, tray recovery, and power policies verified.");
             return 0;
         }
         catch (Exception ex)
@@ -424,6 +806,7 @@ public partial class App : Application
         finally
         {
             try { File.Delete(tempSettings); } catch { }
+            try { File.Delete(tempTraySettings); } catch { }
         }
     }
 

@@ -61,6 +61,12 @@ public sealed record SystemIdentity(
     string BiosVersion,
     string BaseBoardProduct);
 
+public sealed record DisplayRefreshStatus(
+    bool IsSupported,
+    string DeviceName,
+    int CurrentHz,
+    IReadOnlyList<int> SupportedHz);
+
 public sealed record HardwareSnapshot(
     PerformanceMode PerformanceMode,
     GraphicMode GraphicMode,
@@ -72,6 +78,7 @@ public sealed record HardwareSnapshot(
     DiscreteGpuStatus DiscreteGpu,
     bool IsAcOnline,
     int BatteryPercent,
+    DisplayRefreshStatus DisplayRefresh,
     DateTimeOffset CapturedAt);
 
 public enum HidHotkeyType
@@ -79,7 +86,19 @@ public enum HidHotkeyType
     Unknown = 0,
     PerformanceModeChanged = 1,
     TouchpadToggled = 2,
-    FnLockToggled = 3
+    FnLockToggled = 3,
+    SnippingKeyPressed = 4,
+    KeyboardBacklightChanged = 5,
+    CapsLockChanged = 6,
+    GamingBoxKeyPressed = 7,
+    CalculatorKeyPressed = 8,
+    NumLockChanged = 9,
+    WinKeyBlockedNotification = 10,
+    ScreenSaverKeyPressed = 11,
+    DisplayRefreshRateHotkey = 12,
+    ChargerWrongSocketWarning = 13,
+    ChargerLowPowerWarning = 14,
+    AudioJackWarning = 15
 }
 
 public sealed record HidHotkeyEvent(
@@ -87,15 +106,21 @@ public sealed record HidHotkeyEvent(
     byte RawCommand,
     byte RawValue,
     PerformanceMode? PerformanceMode = null,
-    bool? BoolState = null);
+    bool? BoolState = null,
+    int? BacklightLevel = null,
+    bool IsBacklightAuto = false);
 
 public sealed class AppSettings
 {
     public bool AutoSwitchPowerMode { get; set; } = true;
     public PerformanceMode AcPreferredMode { get; set; } = PerformanceMode.Balance;
     public PerformanceMode BatteryPreferredMode { get; set; } = PerformanceMode.Quiet;
+    public bool AutoSwitchRefreshRate { get; set; }
+    public bool ShowLockKeyOsd { get; set; } = true;
     public bool StartPinned { get; set; }
     public double? PinnedLeft { get; set; }
     public double? PinnedTop { get; set; }
+    public int? PinnedLeftPx { get; set; }
+    public int? PinnedTopPx { get; set; }
     public bool KeepPinnedTopmost { get; set; }
 }

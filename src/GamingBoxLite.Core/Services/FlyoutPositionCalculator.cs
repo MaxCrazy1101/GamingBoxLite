@@ -91,4 +91,57 @@ public static class FlyoutPositionCalculator
 
         return new DipPoint(Math.Round(left, 1), Math.Round(top, 1));
     }
+
+    public static PixelPoint CalculateFlyoutPixelPosition(
+        PixelRect workAreaPx,
+        PixelPoint anchorPx,
+        int windowWidthPx,
+        int windowHeightPx,
+        int marginPx)
+    {
+        int desiredLeft = anchorPx.X - windowWidthPx / 2;
+        int minLeft = workAreaPx.Left + marginPx;
+        int maxLeft = workAreaPx.Right - windowWidthPx - marginPx;
+
+        int left = maxLeft >= minLeft
+            ? Math.Clamp(desiredLeft, minLeft, maxLeft)
+            : workAreaPx.Left;
+
+        bool anchorInLowerHalf = anchorPx.Y >= (workAreaPx.Top + workAreaPx.Bottom) / 2;
+        int desiredTop = anchorInLowerHalf
+            ? workAreaPx.Bottom - windowHeightPx - marginPx
+            : workAreaPx.Top + marginPx;
+
+        int minTop = workAreaPx.Top + marginPx;
+        int maxTop = workAreaPx.Bottom - windowHeightPx - marginPx;
+
+        int top = maxTop >= minTop
+            ? Math.Clamp(desiredTop, minTop, maxTop)
+            : workAreaPx.Top;
+
+        return new PixelPoint(left, top);
+    }
+
+    public static PixelPoint ClampStandalonePixelPosition(
+        PixelRect workAreaPx,
+        int currentLeftPx,
+        int currentTopPx,
+        int windowWidthPx,
+        int windowHeightPx,
+        int marginPx)
+    {
+        int minLeft = workAreaPx.Left + marginPx;
+        int maxLeft = workAreaPx.Right - windowWidthPx - marginPx;
+        int minTop = workAreaPx.Top + marginPx;
+        int maxTop = workAreaPx.Bottom - windowHeightPx - marginPx;
+
+        int left = maxLeft >= minLeft
+            ? Math.Clamp(currentLeftPx, minLeft, maxLeft)
+            : workAreaPx.Left;
+        int top = maxTop >= minTop
+            ? Math.Clamp(currentTopPx, minTop, maxTop)
+            : workAreaPx.Top;
+
+        return new PixelPoint(left, top);
+    }
 }

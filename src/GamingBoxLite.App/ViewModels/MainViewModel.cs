@@ -38,6 +38,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private bool _showDeviceManagerAction;
     private GraphicMode? _pendingMuxTarget;
     private bool _showRebootBanner;
+    private bool _isSettingsOpen;
+    private bool _isHandlingPowerBroadcast;
+    private bool _powerBroadcastPending;
+    private bool _isRefreshRateSupported;
+    private int _currentRefreshRateHz;
+    private IReadOnlyList<int> _supportedRefreshRates = [];
+    private IReadOnlyList<RefreshRateOption> _refreshRateOptions = [];
 
     public MainViewModel(IHardwareController controller, SettingsService settingsService, bool canManageAutoStart)
     {
@@ -57,6 +64,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public event Action<string, string>? OsdRequested;
     public event Action<PerformanceMode, string>? TrayStatusChanged;
     public event Action<bool>? PinnedModeChanged;
+    public event Action? ToggleMainWindowRequested;
 
     public string DeviceTitle
     {
@@ -78,6 +86,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string BiosSubtitle => $"BIOS {_controller.Identity.BiosVersion}";
 
     public sealed record ModeOption(PerformanceMode Mode, string Label);
+    public sealed record RefreshRateOption(int Hz, string Label, bool IsActive);
 
     public IReadOnlyList<ModeOption> AcModeOptions { get; } =
     [
@@ -122,6 +131,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 OnPropertyChanged(nameof(IsHybridGraphicMode));
                 OnPropertyChanged(nameof(IsDiscreteGraphicMode));
                 OnPropertyChanged(nameof(GraphicModeLabel));
+                NotifyTray();
             }
         }
     }
@@ -129,6 +139,72 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool IsHybridGraphicMode => _graphicMode == GraphicMode.Hybrid;
     public bool IsDiscreteGraphicMode => _graphicMode == GraphicMode.DiscreteOnly;
     public string GraphicModeLabel => _graphicMode == GraphicMode.DiscreteOnly ? "独显直连" : "混合输出";
+
+    public bool IsRefreshRateSupported
+    {
+        get => _isRefreshRateSupported;
+        private set => SetField(ref _isRefreshRateSupported, value);
+    }
+
+    public int CurrentRefreshRateHz
+    {
+        get => _currentRefreshRateHz;
+        private set => SetField(ref _currentRefreshRateHz, value);
+    }
+
+    public IReadOnlyList<int> SupportedRefreshRates => _supportedRefreshRates;
+
+    public IReadOnlyList<RefreshRateOption> RefreshRateOptions
+    {
+        get => _refreshRateOptions;
+        private set => SetField(ref _refreshRateOptions, value);
+    }
+
+    public bool IsSettingsOpen
+    {
+        get => _isSettingsOpen;
+        set
+        {
+            if (SetField(ref _isSettingsOpen, value))
+            {
+                OnPropertyChanged(nameof(IsMainViewVisible));
+                OnPropertyChanged(nameof(SettingsTooltip));
+            }
+        }
+    }
+
+    public bool IsMainViewVisible => !_isSettingsOpen;
+    public string SettingsTooltip => _isSettingsOpen ? "返回主控制面板" : "偏好与自动化设置";
+    public string PowerAutomationSummaryText => AutoSwitchPowerMode || AutoSwitchRefreshRate ? "自动联动已开 ▸" : "配置电源联动 ▸";
+
+    public bool AutoSwitchRefreshRate
+    {
+        get => _settings.AutoSwitchRefreshRate;
+        set
+        {
+            if (_settings.AutoSwitchRefreshRate != value)
+            {
+                _settings.AutoSwitchRefreshRate = value;
+                _settingsService.Save(_settings);
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(PowerAutomationSummaryText));
+            }
+        }
+    }
+
+    public bool ShowLockKeyOsd
+    {
+        get => _settings.ShowLockKeyOsd;
+        set
+        {
+            if (_settings.ShowLockKeyOsd != value)
+            {
+                _settings.ShowLockKeyOsd = value;
+                _settingsService.Save(_settings);
+                OnPropertyChanged();
+            }
+        }
+    }
 
     public bool IsTouchpadEnabled
     {
@@ -140,6 +216,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public string TouchpadStateText => _isTouchpadEnabled ? "已启用" : "已禁用";
+
     public bool IsFnKeyLocked
     {
         get => _isFnKeyLocked;
@@ -150,6 +228,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    public string FnLockStateText => _isFnKeyLocked ? "F1-F12" : "多媒体";
+
     public bool IsWinKeyLocked
     {
         get => _isWinKeyLocked;
@@ -159,6 +239,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             _ = ToggleWinLockAsync(value);
         }
     }
+
+    public string WinLockStateText => _isWinKeyLocked ? "已屏蔽" : "正常";
 
     public DownKeyMode DownKeyMode
     {
@@ -283,6 +365,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 _settings.AutoSwitchPowerMode = value;
                 _settingsService.Save(_settings);
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(PowerAutomationSummaryText));
             }
         }
     }
@@ -335,7 +418,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 AutoStartService.SetEnabled(value, exePath);
                 _autoStartEnabled = value;
                 OnPropertyChanged();
-                SetStatus(value ? "已注册开机免 UAC 自动启动。" : "已关闭开机自动启动。", isError: false);
+                ClearStatus();
             }
             catch (Exception ex)
             {
@@ -383,6 +466,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public bool IsMuxConfirmVisible => _pendingMuxTarget is not null;
 
+    public string MuxConfirmTitle => _pendingMuxTarget == GraphicMode.DiscreteOnly
+        ? "切换至独显直连"
+        : "切换至混合输出";
+
     public string MuxConfirmText => _pendingMuxTarget == GraphicMode.DiscreteOnly
         ? "切换到【独显直连】需要重启电脑才能生效（将绕过核显直接输出，游戏帧率更高但续航降低）。是否立即执行？"
         : "切换到【混合输出】需要重启电脑才能生效（日常办公更省电）。是否立即执行？";
@@ -401,17 +488,37 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public AppSettings Settings => _settings;
 
-    public void SavePinnedPosition(double left, double top)
+    public void SavePinnedPosition(int leftPx, int topPx)
     {
-        _settings.PinnedLeft = left;
-        _settings.PinnedTop = top;
+        if (_settings.PinnedLeftPx == leftPx && _settings.PinnedTopPx == topPx)
+        {
+            return;
+        }
+
+        _settings.PinnedLeftPx = leftPx;
+        _settings.PinnedTopPx = topPx;
         _settingsService.Save(_settings);
     }
 
-    public async Task InitializeAsync()
+    public void DismissStatus() => ClearStatus();
+
+    public async Task InitializeAsync(bool applyStartupPowerPolicy = false)
     {
         _controller.StartMonitoring();
         await RefreshAllAsync().ConfigureAwait(true);
+
+        if (applyStartupPowerPolicy)
+        {
+            _isHandlingPowerBroadcast = true;
+            try
+            {
+                await ReconcilePowerPolicyAsync(showOsd: false).ConfigureAwait(true);
+            }
+            finally
+            {
+                _isHandlingPowerBroadcast = false;
+            }
+        }
     }
 
     public async Task RefreshAllAsync()
@@ -446,20 +553,26 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public async Task SetPerformanceModeAsync(PerformanceMode mode, bool showOsd = false)
     {
         if (IsBusy) return;
+        if (await ApplyPerformanceModeCoreAsync(mode).ConfigureAwait(true) && showOsd)
+        {
+            OsdRequested?.Invoke("性能模式", FormatModeName(mode));
+        }
+    }
+
+    private async Task<bool> ApplyPerformanceModeCoreAsync(PerformanceMode mode)
+    {
         IsBusy = true;
         ClearStatus();
         try
         {
             await _controller.SetPerformanceModeAsync(mode).ConfigureAwait(true);
             PerformanceMode = mode;
-            if (showOsd)
-            {
-                OsdRequested?.Invoke("性能模式", FormatModeName(mode));
-            }
+            return true;
         }
         catch (Exception ex)
         {
             SetStatus(ex.Message, isError: true);
+            return false;
         }
         finally
         {
@@ -488,6 +601,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         _pendingMuxTarget = target;
         OnPropertyChanged(nameof(IsMuxConfirmVisible));
+        OnPropertyChanged(nameof(MuxConfirmTitle));
         OnPropertyChanged(nameof(MuxConfirmText));
     }
 
@@ -548,6 +662,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public void OpenDeviceManager() => _controller.OpenDeviceManager();
 
+    public Task SetRefreshRateAsync(int targetHz, bool showOsd = false)
+    {
+        ClearStatus();
+        if (!_controller.SetDisplayRefreshRate(targetHz))
+        {
+            SetStatus($"切换屏幕刷新率至 {targetHz} Hz 失败。", isError: true);
+            return Task.CompletedTask;
+        }
+
+        ApplyDisplayRefreshStatus(_controller.GetDisplayRefreshStatus());
+        if (showOsd)
+        {
+            OsdRequested?.Invoke("屏幕刷新率", $"{targetHz} Hz");
+        }
+
+        return Task.CompletedTask;
+    }
+
     public async Task ToggleDownKeyModeAsync()
     {
         if (DownKeyMode == DownKeyMode.Unsupported || IsBusy) return;
@@ -572,6 +704,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public async Task HandlePowerBroadcastAsync()
     {
+        if (_isHandlingPowerBroadcast)
+        {
+            _powerBroadcastPending = true;
+            return;
+        }
+
         (bool isAc, int pct) = _controller.GetPowerStatus();
         bool? previousAc = _lastAcOnline;
         _lastAcOnline = isAc;
@@ -584,25 +722,94 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
-        if (!isAc && PerformanceMode == PerformanceMode.Turbo && !AutoSwitchPowerMode)
+        _isHandlingPowerBroadcast = true;
+        try
         {
-            await SetPerformanceModeAsync(PerformanceMode.Balance, showOsd: true).ConfigureAwait(true);
-            return;
+            await ReconcilePowerPolicyAsync(showOsd: true).ConfigureAwait(true);
         }
-
-        if (AutoSwitchPowerMode)
+        finally
         {
-            PerformanceMode target = isAc ? AcPreferredMode : BatteryPreferredMode;
-            if (!isAc && target == PerformanceMode.Turbo)
+            _isHandlingPowerBroadcast = false;
+        }
+    }
+
+    private async Task ReconcilePowerPolicyAsync(bool showOsd)
+    {
+        do
+        {
+            _powerBroadcastPending = false;
+            (bool currentAc, int currentPct) = _controller.GetPowerStatus();
+            _lastAcOnline = currentAc;
+            IsAcOnline = currentAc;
+            BatteryPercent = currentPct;
+
+            PerformanceMode? desiredMode = null;
+            if (!currentAc && PerformanceMode == PerformanceMode.Turbo && !AutoSwitchPowerMode)
             {
-                target = PerformanceMode.Balance;
+                desiredMode = PerformanceMode.Balance;
+            }
+            else if (AutoSwitchPowerMode)
+            {
+                PerformanceMode target = currentAc ? AcPreferredMode : BatteryPreferredMode;
+                if (!currentAc && target == PerformanceMode.Turbo)
+                {
+                    target = PerformanceMode.Balance;
+                }
+
+                desiredMode = target;
             }
 
-            if (target != PerformanceMode)
+            PerformanceMode? switchedMode = null;
+            if (desiredMode is PerformanceMode targetMode && targetMode != PerformanceMode)
             {
-                await SetPerformanceModeAsync(target, showOsd: true).ConfigureAwait(true);
+                if (await ApplyPerformanceModeCoreAsync(targetMode).ConfigureAwait(true))
+                {
+                    switchedMode = targetMode;
+                }
+            }
+
+            // Re-read AC status after awaiting WMI so a rapid unplug/replug does not apply stale state.
+            (bool postModeAc, int postModePct) = _controller.GetPowerStatus();
+            if (postModeAc != currentAc || _powerBroadcastPending)
+            {
+                _lastAcOnline = postModeAc;
+                IsAcOnline = postModeAc;
+                BatteryPercent = postModePct;
+                _powerBroadcastPending = true;
+                continue;
+            }
+
+            int? switchedHz = null;
+            if (AutoSwitchRefreshRate && _isRefreshRateSupported && _supportedRefreshRates.Count >= 2)
+            {
+                int targetHz = postModeAc ? _supportedRefreshRates[^1] : _supportedRefreshRates[0];
+                if (targetHz != _currentRefreshRateHz)
+                {
+                    await SetRefreshRateAsync(targetHz, showOsd: false).ConfigureAwait(true);
+                    if (_currentRefreshRateHz == targetHz)
+                    {
+                        switchedHz = targetHz;
+                    }
+                }
+            }
+
+            if (showOsd && !_powerBroadcastPending)
+            {
+                if (switchedMode is PerformanceMode pm && switchedHz is int hzBoth)
+                {
+                    OsdRequested?.Invoke("电源联动", $"{FormatModeName(pm)} · {hzBoth} Hz");
+                }
+                else if (switchedMode is PerformanceMode pmOnly)
+                {
+                    OsdRequested?.Invoke("性能模式", FormatModeName(pmOnly));
+                }
+                else if (switchedHz is int hzOnly)
+                {
+                    OsdRequested?.Invoke("屏幕刷新率", $"{hzOnly} Hz");
+                }
             }
         }
+        while (_powerBroadcastPending);
     }
 
     private async Task ToggleTouchpadAsync(bool enabled)
@@ -610,12 +817,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         try
         {
             await _controller.SetTouchpadEnabledAsync(enabled).ConfigureAwait(true);
-            SetSuppressing(ref _isTouchpadEnabled, enabled, nameof(IsTouchpadEnabled));
+            SetSuppressing(ref _isTouchpadEnabled, enabled, nameof(IsTouchpadEnabled), nameof(TouchpadStateText));
         }
         catch (Exception ex)
         {
             SetStatus(ex.Message, isError: true);
             OnPropertyChanged(nameof(IsTouchpadEnabled));
+            OnPropertyChanged(nameof(TouchpadStateText));
         }
     }
 
@@ -624,12 +832,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         try
         {
             await _controller.SetFnKeyLockedAsync(locked).ConfigureAwait(true);
-            SetSuppressing(ref _isFnKeyLocked, locked, nameof(IsFnKeyLocked));
+            SetSuppressing(ref _isFnKeyLocked, locked, nameof(IsFnKeyLocked), nameof(FnLockStateText));
         }
         catch (Exception ex)
         {
             SetStatus(ex.Message, isError: true);
             OnPropertyChanged(nameof(IsFnKeyLocked));
+            OnPropertyChanged(nameof(FnLockStateText));
         }
     }
 
@@ -638,12 +847,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
         try
         {
             await _controller.SetWinKeyLockedAsync(locked).ConfigureAwait(true);
-            SetSuppressing(ref _isWinKeyLocked, locked, nameof(IsWinKeyLocked));
+            SetSuppressing(ref _isWinKeyLocked, locked, nameof(IsWinKeyLocked), nameof(WinLockStateText));
         }
         catch (Exception ex)
         {
             SetStatus(ex.Message, isError: true);
             OnPropertyChanged(nameof(IsWinKeyLocked));
+            OnPropertyChanged(nameof(WinLockStateText));
         }
     }
 
@@ -659,15 +869,94 @@ public sealed class MainViewModel : INotifyPropertyChanged
                     break;
 
                 case HidHotkeyType.TouchpadToggled when evt.BoolState is bool tp:
-                    SetSuppressing(ref _isTouchpadEnabled, tp, nameof(IsTouchpadEnabled));
+                    SetSuppressing(ref _isTouchpadEnabled, tp, nameof(IsTouchpadEnabled), nameof(TouchpadStateText));
                     OsdRequested?.Invoke("触摸板", tp ? "已启用" : "已禁用");
                     await RefreshAllAsync().ConfigureAwait(true);
                     break;
 
                 case HidHotkeyType.FnLockToggled when evt.BoolState is bool fn:
-                    SetSuppressing(ref _isFnKeyLocked, fn, nameof(IsFnKeyLocked));
+                    SetSuppressing(ref _isFnKeyLocked, fn, nameof(IsFnKeyLocked), nameof(FnLockStateText));
                     OsdRequested?.Invoke("Fn 键锁定", fn ? "已锁定 (F1-F12)" : "已解锁 (多媒体)");
                     await RefreshAllAsync().ConfigureAwait(true);
+                    break;
+
+                case HidHotkeyType.DisplayRefreshRateHotkey:
+                    if (_controller.IsLegacyOsdUtilityRunning())
+                    {
+                        await Task.Delay(150).ConfigureAwait(true);
+                        ApplyDisplayRefreshStatus(_controller.GetDisplayRefreshStatus());
+                    }
+                    else
+                    {
+                        int? nextHz = _controller.CycleDisplayRefreshRate();
+                        ApplyDisplayRefreshStatus(_controller.GetDisplayRefreshStatus());
+                        OsdRequested?.Invoke("屏幕刷新率", nextHz is int hz ? $"{hz} Hz" : "切换失败");
+                    }
+                    break;
+
+                case HidHotkeyType.GamingBoxKeyPressed:
+                    ToggleMainWindowRequested?.Invoke();
+                    break;
+
+                case HidHotkeyType.KeyboardBacklightChanged:
+                    string backlightText = evt.IsBacklightAuto
+                        ? "自动感应"
+                        : evt.BacklightLevel is 0
+                            ? "已关闭"
+                            : $"亮度 {evt.BacklightLevel}/10";
+                    OsdRequested?.Invoke("键盘背光", backlightText);
+                    break;
+
+                case HidHotkeyType.CapsLockChanged when evt.BoolState is bool caps:
+                    if (ShowLockKeyOsd)
+                    {
+                        OsdRequested?.Invoke("大写锁定", caps ? "已开启" : "已关闭");
+                    }
+                    break;
+
+                case HidHotkeyType.NumLockChanged when evt.BoolState is bool num:
+                    if (ShowLockKeyOsd)
+                    {
+                        OsdRequested?.Invoke("数字小键盘", num ? "已开启" : "已关闭");
+                    }
+                    break;
+
+                case HidHotkeyType.WinKeyBlockedNotification:
+                    OsdRequested?.Invoke("Win 键锁定", "当前已屏蔽");
+                    break;
+
+                case HidHotkeyType.SnippingKeyPressed:
+                    if (!_controller.IsLegacyOsdUtilityRunning())
+                    {
+                        _controller.TriggerSnippingTool();
+                    }
+                    break;
+
+                case HidHotkeyType.CalculatorKeyPressed:
+                    if (!_controller.IsLegacyOsdUtilityRunning())
+                    {
+                        _controller.OpenCalculator();
+                        OsdRequested?.Invoke("快捷启动", "计算器");
+                    }
+                    break;
+
+                case HidHotkeyType.ScreenSaverKeyPressed:
+                    if (!_controller.IsLegacyOsdUtilityRunning())
+                    {
+                        _controller.TriggerScreenSaver();
+                    }
+                    break;
+
+                case HidHotkeyType.ChargerWrongSocketWarning:
+                    OsdRequested?.Invoke("充电提示", "请使用专用电源接口");
+                    break;
+
+                case HidHotkeyType.ChargerLowPowerWarning:
+                    OsdRequested?.Invoke("充电告警", "当前充电器功率不足");
+                    break;
+
+                case HidHotkeyType.AudioJackWarning:
+                    OsdRequested?.Invoke("音频提示", "耳麦插孔连接异常");
                     break;
             }
         });
@@ -681,10 +970,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         PerformanceMode = snap.PerformanceMode;
         GraphicMode = snap.GraphicMode;
         DownKeyMode = snap.DownKeyMode;
+        ApplyDisplayRefreshStatus(snap.DisplayRefresh);
 
-        SetSuppressing(ref _isTouchpadEnabled, snap.IsTouchpadEnabled, nameof(IsTouchpadEnabled));
-        SetSuppressing(ref _isFnKeyLocked, snap.IsFnKeyLocked, nameof(IsFnKeyLocked));
-        SetSuppressing(ref _isWinKeyLocked, snap.IsWinKeyLocked, nameof(IsWinKeyLocked));
+        SetSuppressing(ref _isTouchpadEnabled, snap.IsTouchpadEnabled, nameof(IsTouchpadEnabled), nameof(TouchpadStateText));
+        SetSuppressing(ref _isFnKeyLocked, snap.IsFnKeyLocked, nameof(IsFnKeyLocked), nameof(FnLockStateText));
+        SetSuppressing(ref _isWinKeyLocked, snap.IsWinKeyLocked, nameof(IsWinKeyLocked), nameof(WinLockStateText));
 
         GpuHealthText = snap.DiscreteGpu.Health switch
         {
@@ -694,6 +984,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
         };
 
         ApplyFanStatus(snap.FanAndThermal);
+    }
+
+    private void ApplyDisplayRefreshStatus(DisplayRefreshStatus status)
+    {
+        _supportedRefreshRates = status.SupportedHz;
+        OnPropertyChanged(nameof(SupportedRefreshRates));
+        IsRefreshRateSupported = status.IsSupported && status.SupportedHz.Count >= 2;
+        CurrentRefreshRateHz = status.CurrentHz;
+        RefreshRateOptions = status.SupportedHz
+            .Select(hz => new RefreshRateOption(hz, $"{hz} Hz", hz == status.CurrentHz))
+            .ToArray();
     }
 
     private void ApplyFanStatus(FanAndThermalStatus fan)
@@ -706,10 +1007,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(GpuTempText));
     }
 
+    public string TrayTooltipText => $"GamingBoxLite · {FormatModeName(_performanceMode)} · {GraphicModeLabel}";
+
     private void NotifyTray()
     {
-        string tip = $"GamingBoxLite · {FormatModeName(_performanceMode)} · {GraphicModeLabel}";
-        TrayStatusChanged?.Invoke(_performanceMode, tip);
+        TrayStatusChanged?.Invoke(_performanceMode, TrayTooltipText);
     }
 
     private static string FormatModeName(PerformanceMode mode) => mode switch
@@ -733,7 +1035,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         StatusMessage = string.Empty;
     }
 
-    private void SetSuppressing(ref bool field, bool value, string propertyName)
+    private void SetSuppressing(ref bool field, bool value, string propertyName, string? secondaryPropertyName = null)
     {
         if (field == value) return;
         _suppressBindingCallbacks = true;
@@ -741,6 +1043,10 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             field = value;
             OnPropertyChanged(propertyName);
+            if (secondaryPropertyName is not null)
+            {
+                OnPropertyChanged(secondaryPropertyName);
+            }
         }
         finally
         {

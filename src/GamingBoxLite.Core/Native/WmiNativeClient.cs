@@ -20,8 +20,10 @@ public sealed unsafe class WmiNativeClient : IDisposable
     private const int WBEM_FLAG_RETURN_IMMEDIATELY = 0x10;
     private const int WBEM_FLAG_FORWARD_ONLY = 0x20;
     private const int WBEM_S_NO_ERROR = 0;
+    private const int WBEM_S_FALSE = 1;
     private const int WBEM_S_TIMEDOUT = 0x40004;
     private const int WBEM_E_NOT_FOUND = unchecked((int)0x80041002);
+    private const int WBEM_E_INVALID_CLASS = unchecked((int)0x80041010);
     private const int WBEM_E_INVALID_OBJECT_PATH = unchecked((int)0x8004103A);
 
     private const ushort VT_EMPTY = 0;
@@ -32,17 +34,27 @@ public sealed unsafe class WmiNativeClient : IDisposable
 
     private const string DefaultInstancePath = @"MICommonInterface.InstanceName='ACPI\PNP0C14\MIFS_0'";
 
+    private static readonly string[] HidEventClasses =
+    [
+        "HID_EVENT20",
+        "HID_EVENT21",
+        "HID_EVENT22",
+        "HID_EVENT23"
+    ];
+
     private static readonly Guid CLSID_WbemLocator = new("4590F811-1D3A-11D0-891F-00AA004B2E24");
     private static readonly Guid IID_IWbemLocator = new("DC12A687-737F-11CF-884D-00AA004B2E24");
 
     private readonly BlockingCollection<Action> _workQueue = new();
     private readonly Thread _workerThread;
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly TaskCompletionSource<bool> _listenerStartTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Thread? _eventThread;
     private string _instancePath = DefaultInstancePath;
     private bool _disposed;
 
     public event Action<byte[]>? HidEventReceived;
+    public event Action<string, byte[]>? RawWmiEventReceived;
     public event Action<string>? EventListenerError;
 
     public WmiNativeClient()
@@ -111,6 +123,12 @@ public sealed unsafe class WmiNativeClient : IDisposable
         };
         _eventThread.SetApartmentState(ApartmentState.MTA);
         _eventThread.Start();
+    }
+
+    public Task<bool> StartHidEventListenerAsync()
+    {
+        StartHidEventListener();
+        return _listenerStartTcs.Task;
     }
 
     private void* _pServices;
@@ -386,69 +404,137 @@ public sealed unsafe class WmiNativeClient : IDisposable
     {
         bool comInitialized = CoInitializeEx(null, 0) >= 0;
         void* pSvc = null;
-        void* pEnum = null;
         nint bstrWql = SysAllocString("WQL");
-        nint bstrQuery = SysAllocString("SELECT * FROM HID_EVENT20");
+        var allocatedBstrs = new List<nint>(HidEventClasses.Length);
+        var subscriptions = new List<(string ClassName, nint EnumPtr)>(HidEventClasses.Length);
 
         try
         {
             pSvc = ConnectToRootWmi();
             var execNotify = (delegate* unmanaged[Stdcall]<void*, nint, nint, int, void*, void**, int>)GetVTableSlot(pSvc, 22);
-            int hr = execNotify(pSvc, bstrWql, bstrQuery, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, null, &pEnum);
-            ThrowIfFailed(hr, "ExecNotificationQuery(HID_EVENT20)");
 
-            _ = CoSetProxyBlanket(pEnum, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, null, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, null, EOAC_NONE);
-            var next = (delegate* unmanaged[Stdcall]<void*, int, uint, void**, uint*, int>)GetVTableSlot(pEnum, 4);
+            for (int i = 0; i < HidEventClasses.Length; i++)
+            {
+                string className = HidEventClasses[i];
+                nint bstrQuery = SysAllocString($"SELECT * FROM {className}");
+                allocatedBstrs.Add(bstrQuery);
+
+                void* pEnum = null;
+                int hr = execNotify(
+                    pSvc,
+                    bstrWql,
+                    bstrQuery,
+                    WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                    null,
+                    &pEnum);
+
+                if (hr < 0 || pEnum == null)
+                {
+                    if (pEnum != null)
+                    {
+                        ComRelease(pEnum);
+                    }
+
+                    if (i == 0)
+                    {
+                        ThrowIfFailed(hr < 0 ? hr : unchecked((int)0x80041002), $"ExecNotificationQuery({className})");
+                    }
+
+                    continue;
+                }
+
+                _ = CoSetProxyBlanket(pEnum, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, null, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, null, EOAC_NONE);
+                subscriptions.Add((className, (nint)pEnum));
+            }
+
+            _ = _listenerStartTcs.TrySetResult(subscriptions.Count > 0);
 
             while (!_disposeCts.IsCancellationRequested)
             {
-                void* pEvt = null;
-                uint returned = 0;
-                hr = next(pEnum, 500, 1, &pEvt, &returned);
-                if (hr == WBEM_S_TIMEDOUT)
-                {
-                    continue;
-                }
+                bool anyError = false;
 
-                if (hr < 0)
+                for (int i = 0; i < subscriptions.Count && !_disposeCts.IsCancellationRequested; i++)
                 {
-                    EventListenerError?.Invoke($"HID_EVENT20 Next failed: 0x{hr:X8}");
-                    Thread.Sleep(1500);
-                    continue;
-                }
+                    (string className, nint enumPtr) = subscriptions[i];
+                    void* pCurEnum = (void*)enumPtr;
+                    var next = (delegate* unmanaged[Stdcall]<void*, int, uint, void**, uint*, int>)GetVTableSlot(pCurEnum, 4);
+                    bool firstPollOfPrimary = i == 0;
 
-                if (returned == 0 || pEvt == null)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    byte[] detail = ReadByteArrayProperty(pEvt, "EventDetail");
-                    if (detail.Length > 0)
+                    while (!_disposeCts.IsCancellationRequested)
                     {
-                        HidEventReceived?.Invoke(detail);
+                        void* pEvt = null;
+                        uint returned = 0;
+                        int timeoutMs = firstPollOfPrimary ? 150 : 0;
+                        firstPollOfPrimary = false;
+                        int hr = next(pCurEnum, timeoutMs, 1, &pEvt, &returned);
+                        if (hr is WBEM_S_TIMEDOUT or WBEM_S_FALSE)
+                        {
+                            break;
+                        }
+
+                        if (hr < 0)
+                        {
+                            if (i > 0 && hr is WBEM_E_INVALID_CLASS or WBEM_E_NOT_FOUND)
+                            {
+                                ComRelease(pCurEnum);
+                                subscriptions.RemoveAt(i);
+                                i--;
+                                break;
+                            }
+
+                            anyError = true;
+                            EventListenerError?.Invoke($"{className} Next failed: 0x{hr:X8}");
+                            break;
+                        }
+
+                        if (returned == 0 || pEvt == null)
+                        {
+                            break;
+                        }
+
+                        try
+                        {
+                            byte[] detail = ReadByteArrayProperty(pEvt, "EventDetail");
+                            if (detail.Length > 0)
+                            {
+                                RawWmiEventReceived?.Invoke(className, detail);
+                                HidEventReceived?.Invoke(detail);
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            EventListenerError?.Invoke(ex.Message);
+                        }
+                        finally
+                        {
+                            ComRelease(pEvt);
+                        }
                     }
                 }
-                catch (Exception ex)
+
+                if (anyError || subscriptions.Count == 0)
                 {
-                    EventListenerError?.Invoke(ex.Message);
-                }
-                finally
-                {
-                    ComRelease(pEvt);
+                    _ = _disposeCts.Token.WaitHandle.WaitOne(1500);
                 }
             }
         }
         catch (Exception ex)
         {
-            EventListenerError?.Invoke($"HID_EVENT20 listener stopped: {ex.Message}");
+            EventListenerError?.Invoke($"HID_EVENT listener stopped: {ex.Message}");
+            _ = _listenerStartTcs.TrySetResult(false);
         }
         finally
         {
-            if (pEnum != null) ComRelease(pEnum);
+            _ = _listenerStartTcs.TrySetResult(false);
+            foreach ((_, nint enumPtr) in subscriptions)
+            {
+                ComRelease((void*)enumPtr);
+            }
             if (pSvc != null) ComRelease(pSvc);
-            SysFreeString(bstrQuery);
+            foreach (nint bstr in allocatedBstrs)
+            {
+                SysFreeString(bstr);
+            }
             SysFreeString(bstrWql);
             if (comInitialized)
             {

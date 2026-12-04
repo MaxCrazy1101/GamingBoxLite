@@ -1,5 +1,8 @@
 using System.Runtime.InteropServices;
+using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using GamingBoxLite.App.Native;
 using GamingBoxLite.Core.Models;
 using GamingBoxLite.Core.Services;
@@ -27,9 +30,14 @@ internal sealed unsafe class TrayIconService : IDisposable
     private const uint NIM_DELETE = 0x00000002;
     private const int SM_CXSMICON = 49;
 
+    private static ImageSource? s_quietWindowIcon;
+    private static ImageSource? s_balanceWindowIcon;
+    private static ImageSource? s_turboWindowIcon;
+
     private readonly HwndSource _hwndSource;
     private readonly uint _taskbarCreatedMsg;
     private nint _currentIcon;
+    private uint _currentDpi;
     private PerformanceMode _currentMode = PerformanceMode.Balance;
     private string _tooltip = "GamingBoxLite";
     private bool _added;
@@ -38,6 +46,8 @@ internal sealed unsafe class TrayIconService : IDisposable
     public event Action<PixelPoint>? LeftClicked;
     public event Action<PixelPoint>? RightClicked;
     public event Action? PowerStatusChanged;
+
+    public bool IsRegistered => _added;
 
     public TrayIconService()
     {
@@ -52,15 +62,93 @@ internal sealed unsafe class TrayIconService : IDisposable
         _hwndSource.AddHook(WndProc);
         _taskbarCreatedMsg = RegisterWindowMessageW("TaskbarCreated");
 
-        AddOrUpdateIcon(PerformanceMode.Balance, _tooltip);
+        uint sysDpi = GetDpiForSystem();
+        _currentDpi = sysDpi > 0 ? sysDpi : 96;
+
+        _ = AddOrUpdateIcon(PerformanceMode.Balance, _tooltip);
     }
 
-    public void UpdateStatus(PerformanceMode mode, string tooltip)
+    public bool UpdateStatus(PerformanceMode mode, string tooltip)
     {
-        if (_disposed) return;
+        if (_disposed) return false;
         _currentMode = mode;
         _tooltip = tooltip.Length > 127 ? tooltip[..127] : tooltip;
-        AddOrUpdateIcon(_currentMode, _tooltip);
+        return AddOrUpdateIcon(_currentMode, _tooltip);
+    }
+
+    internal static bool SyncNotifyIcon(ref bool added, Func<uint, bool> invokeShellNotify)
+    {
+        bool ok = added
+            ? invokeShellNotify(NIM_MODIFY) || invokeShellNotify(NIM_ADD)
+            : invokeShellNotify(NIM_ADD) || invokeShellNotify(NIM_MODIFY);
+        added = ok;
+        return ok;
+    }
+
+    internal bool SimulateDpiChangedForSelfTest(uint newDpi)
+    {
+        if (_disposed) return false;
+        if (newDpi > 0)
+        {
+            _currentDpi = newDpi;
+        }
+
+        return AddOrUpdateIcon(_currentMode, _tooltip);
+    }
+
+    internal bool SimulateTaskbarCreatedForSelfTest()
+    {
+        if (_disposed) return false;
+        _added = false;
+        return AddOrUpdateIcon(_currentMode, _tooltip);
+    }
+
+    internal static ImageSource? GetWindowIcon(PerformanceMode mode)
+    {
+        ImageSource? cached = mode switch
+        {
+            PerformanceMode.Quiet => s_quietWindowIcon,
+            PerformanceMode.Turbo => s_turboWindowIcon,
+            _ => s_balanceWindowIcon
+        };
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        nint hIcon = CreateModeIconWithSize(mode, 48);
+        if (hIcon == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            BitmapSource bmp = Imaging.CreateBitmapSourceFromHIcon(
+                hIcon,
+                Int32Rect.Empty,
+                BitmapSizeOptions.FromEmptyOptions());
+            bmp.Freeze();
+
+            switch (mode)
+            {
+                case PerformanceMode.Quiet:
+                    s_quietWindowIcon = bmp;
+                    break;
+                case PerformanceMode.Turbo:
+                    s_turboWindowIcon = bmp;
+                    break;
+                default:
+                    s_balanceWindowIcon = bmp;
+                    break;
+            }
+
+            return bmp;
+        }
+        finally
+        {
+            _ = DestroyIcon(hIcon);
+        }
     }
 
     public PixelPoint GetTrayAnchorPoint()
@@ -83,9 +171,9 @@ internal sealed unsafe class TrayIconService : IDisposable
         return Win32WindowInterop.GetCursorScreenPixelPoint();
     }
 
-    private void AddOrUpdateIcon(PerformanceMode mode, string tip)
+    private bool AddOrUpdateIcon(PerformanceMode mode, string tip)
     {
-        nint newIcon = CreateModeIcon(mode);
+        nint newIcon = CreateModeIcon(mode, _currentDpi);
         var nid = new NOTIFYICONDATAW
         {
             cbSize = (uint)Marshal.SizeOf<NOTIFYICONDATAW>(),
@@ -97,16 +185,7 @@ internal sealed unsafe class TrayIconService : IDisposable
             szTip = tip
         };
 
-        bool ok = Shell_NotifyIconW(_added ? NIM_MODIFY : NIM_ADD, ref nid);
-        if (!ok && _added)
-        {
-            ok = Shell_NotifyIconW(NIM_ADD, ref nid);
-        }
-
-        if (ok)
-        {
-            _added = true;
-        }
+        bool ok = SyncNotifyIcon(ref _added, msg => Shell_NotifyIconW(msg, ref nid));
 
         nint oldIcon = _currentIcon;
         _currentIcon = newIcon;
@@ -114,6 +193,8 @@ internal sealed unsafe class TrayIconService : IDisposable
         {
             _ = DestroyIcon(oldIcon);
         }
+
+        return ok;
     }
 
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
@@ -141,20 +222,34 @@ internal sealed unsafe class TrayIconService : IDisposable
                 PowerStatusChanged?.Invoke();
             }
         }
-        else if (msg == WM_DPICHANGED || (uint)msg == _taskbarCreatedMsg)
+        else if (msg == WM_DPICHANGED)
+        {
+            uint newDpi = (uint)((nuint)wParam & 0xFFFF);
+            if (newDpi > 0)
+            {
+                _currentDpi = newDpi;
+            }
+
+            _ = AddOrUpdateIcon(_currentMode, _tooltip);
+        }
+        else if ((uint)msg == _taskbarCreatedMsg)
         {
             _added = false;
-            AddOrUpdateIcon(_currentMode, _tooltip);
+            _ = AddOrUpdateIcon(_currentMode, _tooltip);
         }
 
         return 0;
     }
 
-    private static nint CreateModeIcon(PerformanceMode mode)
+    private static nint CreateModeIcon(PerformanceMode mode, uint dpi)
     {
-        uint dpi = GetDpiForSystem();
-        int size = Math.Clamp(GetSystemMetricsForDpi(SM_CXSMICON, dpi > 0 ? dpi : 96), 16, 64);
+        uint effectiveDpi = dpi > 0 ? dpi : 96;
+        int size = Math.Clamp(GetSystemMetricsForDpi(SM_CXSMICON, effectiveDpi), 16, 64);
+        return CreateModeIconWithSize(mode, size);
+    }
 
+    private static nint CreateModeIconWithSize(PerformanceMode mode, int size)
+    {
         (byte r, byte g, byte b) accent = mode switch
         {
             PerformanceMode.Quiet => (0x38, 0xBD, 0xF8),   // Sky blue
@@ -260,7 +355,7 @@ internal sealed unsafe class TrayIconService : IDisposable
         if (_disposed) return;
         _disposed = true;
 
-        if (_added)
+        if (_hwndSource.Handle != 0)
         {
             var nid = new NOTIFYICONDATAW
             {
@@ -269,8 +364,8 @@ internal sealed unsafe class TrayIconService : IDisposable
                 uID = TrayIconId
             };
             _ = Shell_NotifyIconW(NIM_DELETE, ref nid);
-            _added = false;
         }
+        _added = false;
 
         if (_currentIcon != 0)
         {

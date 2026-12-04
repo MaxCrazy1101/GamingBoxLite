@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using GamingBoxLite.Core.Models;
 using GamingBoxLite.Core.Native;
+using GamingBoxLite.Core.Services;
 using Microsoft.Win32;
 
 namespace GamingBoxLite.Core.Hardware;
@@ -16,10 +17,13 @@ public sealed class MifsHardwareController : IHardwareController
     public SystemIdentity Identity { get; } = ReadSystemIdentity();
 
     public event Action<HidHotkeyEvent>? HotkeyReceived;
+    public event Action<string, byte[]>? RawWmiEventReceived;
     public event Action<string>? DiagnosticsLogged;
 
     public MifsHardwareController()
     {
+        _wmi.RawWmiEventReceived += (cls, detail) => RawWmiEventReceived?.Invoke(cls, detail);
+
         _wmi.HidEventReceived += detail =>
         {
             if (MifsPacketCodec.TryParseHidEvent(detail, out HidHotkeyEvent? evt) && evt is not null)
@@ -45,6 +49,12 @@ public sealed class MifsHardwareController : IHardwareController
         _wmi.StartHidEventListener();
     }
 
+    public Task<bool> StartMonitoringAsync()
+    {
+        _monitoringStarted = true;
+        return _wmi.StartHidEventListenerAsync();
+    }
+
     public (bool IsAcOnline, int BatteryPercent) GetPowerStatus()
     {
         if (!GetSystemPowerStatus(out SYSTEM_POWER_STATUS sps))
@@ -58,6 +68,61 @@ public sealed class MifsHardwareController : IHardwareController
     }
 
     public DiscreteGpuStatus CheckDiscreteGpuHealth() => GpuMonitorService.InspectDiscreteGpu();
+
+    public DisplayRefreshStatus GetDisplayRefreshStatus() => DisplayRefreshService.GetStatus();
+
+    public bool SetDisplayRefreshRate(int hz) => DisplayRefreshService.SetRefreshRate(hz);
+
+    public int? CycleDisplayRefreshRate() => DisplayRefreshService.CycleRefreshRate();
+
+    public bool IsLegacyOsdUtilityRunning()
+    {
+        Process[] procs = Process.GetProcessesByName("OSDUtility");
+        try
+        {
+            return procs.Length > 0;
+        }
+        finally
+        {
+            foreach (Process p in procs)
+            {
+                p.Dispose();
+            }
+        }
+    }
+
+    public void TriggerSnippingTool()
+    {
+        INPUT[] inputs =
+        [
+            CreateKeyInput(VK_LWIN, keyUp: false),
+            CreateKeyInput(VK_LSHIFT, keyUp: false),
+            CreateKeyInput(VK_S, keyUp: false),
+            CreateKeyInput(VK_S, keyUp: true),
+            CreateKeyInput(VK_LSHIFT, keyUp: true),
+            CreateKeyInput(VK_LWIN, keyUp: true)
+        ];
+
+        uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        if (sent != (uint)inputs.Length)
+        {
+            _ = Process.Start(new ProcessStartInfo("ms-screenclip:") { UseShellExecute = true });
+        }
+    }
+
+    public void OpenCalculator()
+    {
+        _ = Process.Start(new ProcessStartInfo("calc.exe") { UseShellExecute = true });
+    }
+
+    public void TriggerScreenSaver()
+    {
+        nint foreground = GetForegroundWindow();
+        if (foreground != 0)
+        {
+            _ = PostMessageW(foreground, WM_SYSCOMMAND, SC_SCREENSAVE, 0);
+        }
+    }
 
     public async Task<HardwareSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
@@ -85,6 +150,7 @@ public sealed class MifsHardwareController : IHardwareController
         _ = MifsPacketCodec.TryParseDownKeyMode(downRaw, out DownKeyMode downMode);
 
         (bool isAc, int batteryPct) = GetPowerStatus();
+        DisplayRefreshStatus displayRefresh = DisplayRefreshService.GetStatus();
 
         return new HardwareSnapshot(
             perfMode,
@@ -97,6 +163,7 @@ public sealed class MifsHardwareController : IHardwareController
             gpuStatus,
             isAc,
             batteryPct,
+            displayRefresh,
             DateTimeOffset.Now);
     }
 
@@ -162,6 +229,7 @@ public sealed class MifsHardwareController : IHardwareController
         bool elevated = IsProcessElevated();
         (bool ac, int battery) = GetPowerStatus();
         (uint? nvmlTemp, _, DiscreteGpuStatus gpuStatus) = GpuMonitorService.ReadGpuTemperatureSafe();
+        DisplayRefreshStatus displayRefresh = DisplayRefreshService.GetStatus();
 
         var queries = new (string Name, byte[] Request, Func<byte[], (bool Ok, string Summary)> Parser)[]
         {
@@ -198,7 +266,7 @@ public sealed class MifsHardwareController : IHardwareController
             }
         }
 
-        return new ProbeReport(DateTimeOffset.Now, elevated, Identity, ac, battery, gpuStatus, nvmlTemp, entries);
+        return new ProbeReport(DateTimeOffset.Now, elevated, Identity, ac, battery, gpuStatus, nvmlTemp, displayRefresh, entries);
     }
 
     public void RebootSystem()
@@ -301,11 +369,47 @@ public sealed class MifsHardwareController : IHardwareController
 
     public void Dispose() => _wmi.Dispose();
 
+    private static INPUT CreateKeyInput(ushort vk, bool keyUp) =>
+        new()
+        {
+            type = INPUT_KEYBOARD,
+            ki = new KEYBDINPUT
+            {
+                wVk = vk,
+                dwFlags = keyUp ? KEYEVENTF_KEYUP : 0u
+            }
+        };
+
+    private const uint INPUT_KEYBOARD = 1;
+    private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const ushort VK_LWIN = 0x5B;
+    private const ushort VK_LSHIFT = 0xA0;
+    private const ushort VK_S = 0x53;
+    private const uint WM_SYSCOMMAND = 0x0112;
+    private const nuint SC_SCREENSAVE = 0xF140;
+
     private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
     private const uint TOKEN_QUERY = 0x0008;
     private const uint SE_PRIVILEGE_ENABLED = 0x00000002;
     private const uint EWX_REBOOT = 0x00000002;
     private const uint EWX_FORCEIFHUNG = 0x00000010;
+
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    private struct INPUT
+    {
+        [FieldOffset(0)] public uint type;
+        [FieldOffset(8)] public KEYBDINPUT ki;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public nuint dwExtraInfo;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SYSTEM_POWER_STATUS
@@ -359,4 +463,13 @@ public sealed class MifsHardwareController : IHardwareController
 
     [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
     private static extern bool ExitWindowsEx(uint uFlags, uint dwReason);
+
+    [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
+    private static extern uint SendInput(uint cInputs, [In] INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern bool PostMessageW(nint hWnd, uint msg, nuint wParam, nint lParam);
 }

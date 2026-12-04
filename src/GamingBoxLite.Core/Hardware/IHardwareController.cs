@@ -7,11 +7,20 @@ public interface IHardwareController : IDisposable
     bool IsMock { get; }
     SystemIdentity Identity { get; }
     event Action<HidHotkeyEvent>? HotkeyReceived;
+    event Action<string, byte[]>? RawWmiEventReceived;
     event Action<string>? DiagnosticsLogged;
 
     void StartMonitoring();
+    Task<bool> StartMonitoringAsync();
     (bool IsAcOnline, int BatteryPercent) GetPowerStatus();
     DiscreteGpuStatus CheckDiscreteGpuHealth();
+    DisplayRefreshStatus GetDisplayRefreshStatus();
+    bool SetDisplayRefreshRate(int hz);
+    int? CycleDisplayRefreshRate();
+    bool IsLegacyOsdUtilityRunning();
+    void TriggerSnippingTool();
+    void OpenCalculator();
+    void TriggerScreenSaver();
     Task<HardwareSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default);
     Task<FanAndThermalStatus> GetFanAndThermalAsync(CancellationToken cancellationToken = default);
     Task SetPerformanceModeAsync(PerformanceMode mode, CancellationToken cancellationToken = default);
@@ -41,4 +50,5 @@ public sealed record ProbeReport(
     int BatteryPercent,
     DiscreteGpuStatus DiscreteGpu,
     uint? NvmlTempC,
+    DisplayRefreshStatus DisplayRefresh,
     IReadOnlyList<ProbeEntry> Entries);

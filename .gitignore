@@ -16,3 +16,4 @@ TestResults/
 GamingBox_Setup_*.exe
 Install.cmd
 VC_redist*.exe
+DriverBackup/

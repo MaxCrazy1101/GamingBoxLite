@@ -49,17 +49,26 @@ public partial class OsdWindow : Window
 
     private void PositionBottomCenter()
     {
+        _ = Win32WindowInterop.EnsureWindowHandle(this);
         PixelPoint cursor = Win32WindowInterop.GetCursorScreenPixelPoint();
         (PixelRect workPx, double sx, double sy) = Win32WindowInterop.GetMonitorWorkAreaAndDpiAtPoint(cursor);
 
-        double workLeft = workPx.Left / sx;
-        double workRight = workPx.Right / sx;
-        double workBottom = workPx.Bottom / sy;
+        int wPx;
+        int hPx;
+        if (Win32WindowInterop.TryGetWindowRectPixels(this, out PixelRect rect) && rect.Width > 0 && rect.Height > 0)
+        {
+            wPx = rect.Width;
+            hPx = rect.Height;
+        }
+        else
+        {
+            wPx = (int)Math.Round((ActualWidth > 0 ? ActualWidth : 200) * (sx > 0 ? sx : 1.0));
+            hPx = (int)Math.Round((ActualHeight > 0 ? ActualHeight : 44) * (sy > 0 ? sy : 1.0));
+        }
 
-        double w = ActualWidth > 0 ? ActualWidth : 200;
-        double h = ActualHeight > 0 ? ActualHeight : 44;
-
-        Left = Math.Round(workLeft + (workRight - workLeft - w) / 2.0, 1);
-        Top = Math.Round(workBottom - h - 42.0, 1);
+        int marginBottomPx = (int)Math.Round(42.0 * (sy > 0 ? sy : 1.0));
+        int leftPx = workPx.Left + (workPx.Width - wPx) / 2;
+        int topPx = Math.Max(workPx.Top, workPx.Bottom - hPx - marginBottomPx);
+        Win32WindowInterop.SetWindowPositionPixels(this, leftPx, topPx);
     }
 }
